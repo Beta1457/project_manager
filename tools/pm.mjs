@@ -1245,6 +1245,13 @@ const commands = {
       if (flags.estimate !== undefined) b.estimate = flags.estimate === 'none' ? null : flags.estimate;
       return b;
     };
+    /** --before E / --after E: put it right next to that epoch (in that epoch's folder). */
+    const place = async (b) => {
+      if (flags.before !== undefined && flags.after !== undefined) fail('Use --before or --after, not both');
+      if (flags.before !== undefined) b.beforeId = await resolveEpoch(String(flags.before));
+      if (flags.after !== undefined) b.afterId = await resolveEpoch(String(flags.after));
+      if ((b.beforeId || b.afterId) && b.folderId !== undefined) fail('--before/--after already choose the folder; leave out --folder');
+    };
     const show = (e) =>
       console.log(`${e.id}  ${e.name}  ${e.shipped}/${e.total} shipped  time=${fmtMin(e.loggedMinutes)}${e.estimateMinutes ? `/${fmtMin(e.estimateMinutes)}` : ''}`);
     switch (sub) {
@@ -1267,6 +1274,7 @@ const commands = {
         if (!b.name) fail('Provide --name "..."');
         const folderId = await resolveFolder(flags.folder);
         if (folderId !== undefined) b.folderId = folderId;
+        await place(b);
         const e = await post('/api/v1/epochs', b);
         return out(flags, e, () => console.log(`Created epoch ${e.id}: ${e.name}`));
       }
@@ -1276,6 +1284,8 @@ const commands = {
         const b = body();
         const folderId = await resolveFolder(flags.folder);
         if (folderId !== undefined) b.folderId = folderId;
+        await place(b);
+        if (!Object.keys(b).length) fail('Nothing to change. Use --name, --desc, --color, --target, --estimate, --folder, --before or --after');
         const e = await patch(`/api/v1/epochs/${id}`, b);
         return out(flags, e, () => console.log(`Updated epoch ${e.id}: ${e.name}`));
       }
@@ -1982,7 +1992,10 @@ Templates (per project; types, categories and epochs are kept by name):
   pm template update <name|id> [same flags; --file changes the fields it has; "subtasks" replaces the list]
 
 Epochs:   pm epoch list | get <id|name> | create --name X [--desc] [--color #hex] [--folder F] [--estimate 20h] [--target YYYY-MM-DD]
-          pm epoch update <id|name> [same flags; --folder F|root moves it] | delete <id|name> [--delete-time]
+                        [--before E | --after E]   (places it right before/after epoch E, in E's folder; default: last)
+          pm epoch update <id|name> [same flags; --folder F|root moves it; --before/--after E reorders it]
+          pm epoch delete <id|name> [--delete-time]
+          (pm epoch list shows epochs in their order; it is also each epoch's "sortOrder" within its folder)
           (deleting keeps the tasks; time logged on the epoch itself is deleted too, so it needs --delete-time)
 Explorer: pm tree                                  folders, epochs, tasks and files as one tree
 Folders:  pm folder list | create --name X [--parent F] | rename F --name X | move F --parent P|root

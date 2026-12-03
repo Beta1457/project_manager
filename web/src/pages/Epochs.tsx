@@ -146,6 +146,7 @@ export function EpochForm({ epoch, onClose, folderId }: { epoch: Epoch | null; o
   const mutate = useMutate();
   const navigate = useNavigate();
   const folders = useFolders().data ?? [];
+  const allEpochs = useEpochs().data ?? [];
   // Starting values; on save only fields that differ are sent (re-sending folderId would reset the
   // epoch's position in its folder, and a rounded estimate would silently change it).
   const [initial] = useState(() => ({
@@ -162,8 +163,12 @@ export function EpochForm({ epoch, onClose, folderId }: { epoch: Epoch | null; o
   const [targetDate, setTargetDate] = useState(initial.targetDate);
   const [estimate, setEstimate] = useState(initial.estimate);
   const [folder, setFolder] = useState<string>(initial.folder);
+  // Where it goes among the epochs of its folder: '' keeps its place (or, for a new one, last), 'top', or 'after:<id>'.
+  const [position, setPosition] = useState('');
+  const siblings = allEpochs
+    .filter((e) => String(e.folderId ?? '') === folder && e.id !== epoch?.id); // the list comes in their order
   const current = { name, description, color, targetDate, estimate, folder };
-  const dirty = (Object.keys(initial) as Array<keyof typeof initial>).some((k) => current[k] !== initial[k]);
+  const dirty = position !== '' || (Object.keys(initial) as Array<keyof typeof initial>).some((k) => current[k] !== initial[k]);
 
   const save = async () => {
     const full: Record<string, unknown> = {
@@ -178,6 +183,10 @@ export function EpochForm({ epoch, onClose, folderId }: { epoch: Epoch | null; o
     const body = epoch
       ? Object.fromEntries((Object.keys(fieldOf) as Array<keyof typeof fieldOf>).filter((k) => current[k] !== initial[k]).map((k) => [fieldOf[k], full[fieldOf[k]]]))
       : full;
+    // A position names an epoch in the chosen folder, which also puts this one in that folder.
+    if (position === 'top' && siblings[0]) body.beforeId = siblings[0].id;
+    else if (position.startsWith('after:')) body.afterId = Number(position.slice(6));
+    if (body.beforeId || body.afterId) delete body.folderId;
     if (epoch && !Object.keys(body).length) return onClose();
     const ok = epoch
       ? await mutate(() => api.patch(`${V1}/epochs/${epoch.id}`, body), ['epochs'], 'Epoch saved')
@@ -203,11 +212,20 @@ export function EpochForm({ epoch, onClose, folderId }: { epoch: Epoch | null; o
           <label className="field">Target date<input type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} /></label>
           <label className="field">Estimate<input value={estimate} onChange={(e) => setEstimate(e.target.value)} placeholder="e.g. 20h" /></label>
           <label className="field">Folder
-            <select value={folder} onChange={(e) => setFolder(e.target.value)}>
+            <select value={folder} onChange={(e) => { setFolder(e.target.value); setPosition(''); }}>
               <option value="">(root)</option>
               {folders.map((f) => <option key={f.id} value={f.id}>{folderPath(folders, f.id)}</option>)}
             </select>
           </label>
+          {siblings.length > 0 && (
+            <label className="field">Position
+              <select value={position} onChange={(e) => setPosition(e.target.value)}>
+                <option value="">{epoch && String(epoch.folderId ?? '') === folder ? 'Keep its place' : 'Last'}</option>
+                <option value="top">First</option>
+                {siblings.map((s) => <option key={s.id} value={`after:${s.id}`}>After {s.name}</option>)}
+              </select>
+            </label>
+          )}
         </div>
         <div className="row">
           <button className="btn btn-primary grow" type="submit" disabled={!name.trim()}>Save</button>

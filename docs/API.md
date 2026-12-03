@@ -93,9 +93,9 @@ A template is `{id, projectId, name, title, description, type, priority, categor
 
 ## Epochs
 
-- `GET /api/v1/epochs` · `GET /api/v1/epochs/:id` — include `counts` per status, `loggedMinutes` (epoch + its tasks), `estimateMinutes`, `taskEstimateMinutes`
-- `POST /api/v1/epochs {name*, description, color, folderId, targetDate: "YYYY-MM-DD", estimate}`
-- `PATCH /api/v1/epochs/:id` · `DELETE /api/v1/epochs/:id[?deleteTime=true]` (tasks are kept and moved to the epoch's folder; if time was logged directly on the epoch the delete is refused with 409 unless `deleteTime=true`, because that time is deleted with it)
+- `GET /api/v1/epochs` · `GET /api/v1/epochs/:id` — include `counts` per status, `loggedMinutes` (epoch + its tasks), `estimateMinutes`, `taskEstimateMinutes`, `folderId` and `sortOrder` (the epoch's place in its folder, 1 first). The list is in that order; to show epochs in the user's order (a roadmap, say), sort by `sortOrder` within each folder, never by `id`.
+- `POST /api/v1/epochs {name*, description, color, folderId, targetDate: "YYYY-MM-DD", estimate, beforeId | afterId}` — a new epoch goes last in its folder, or directly before/after the epoch `beforeId`/`afterId`, in that epoch's folder (a `folderId` that differs from it is a 400). The epochs in that folder are then renumbered 1, 2, 3…
+- `PATCH /api/v1/epochs/:id` (same fields; `beforeId`/`afterId` reorders it, moving it into that epoch's folder if needed; `folderId` alone puts it last in that folder) · `DELETE /api/v1/epochs/:id[?deleteTime=true]` (tasks are kept and moved to the epoch's folder; if time was logged directly on the epoch the delete is refused with 409 unless `deleteTime=true`, because that time is deleted with it)
 
 ## Folders, tree and files
 

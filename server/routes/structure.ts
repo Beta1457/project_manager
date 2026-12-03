@@ -107,6 +107,25 @@ export function moveEpoch(db: DB, projectId: number, id: number, folderId: numbe
   );
 }
 
+/**
+ * Places epoch `id` directly before or after epoch `refId`, in refId's folder (moving it there if it was elsewhere).
+ * The epochs in that folder are renumbered 1, 2, 3… in their new order. Callers check both are in the project.
+ */
+export function placeEpoch(db: DB, projectId: number, id: number, refId: number, where: 'before' | 'after'): void {
+  if (refId === id) throw badRequest('An epoch cannot be placed before or after itself');
+  const ref = db.prepare('SELECT folder_id FROM epochs WHERE id = ? AND project_id = ?').get(refId, projectId) as
+    | { folder_id: number | null }
+    | undefined;
+  if (!ref) throw notFound(`Epoch ${refId}`);
+  const order = (db.prepare('SELECT id FROM epochs WHERE project_id = ? AND folder_id IS ? AND id != ? ORDER BY sort_order, id')
+    .all(projectId, ref.folder_id, id) as Array<{ id: number }>).map((r) => r.id);
+  order.splice(order.indexOf(refId) + (where === 'after' ? 1 : 0), 0, id);
+  const now = nowIso();
+  const setOrder = db.prepare('UPDATE epochs SET sort_order = ? WHERE id = ? AND sort_order != ?');
+  order.forEach((eid, i) => setOrder.run(i + 1, eid, i + 1));
+  db.prepare('UPDATE epochs SET folder_id = ?, updated_at = ? WHERE id = ?').run(ref.folder_id, now, id);
+}
+
 /** Deletes a folder but nothing in it: what was inside moves up to its parent (tasks at the top level go to the Inbox). */
 export function deleteFolder(db: DB, id: number): void {
   tx(db, () => {
@@ -141,6 +160,9 @@ interface EpochBody {
   targetDate?: string | null;
   estimateMinutes?: number | null;
   estimate?: string | number | null;
+  /** Place it directly before or after this epoch (an id), in that epoch's folder. */
+  beforeId?: number;
+  afterId?: number;
 }
 
 const epochProps = {
@@ -151,6 +173,8 @@ const epochProps = {
   targetDate: { type: ['string', 'null'] },
   estimateMinutes: { type: ['integer', 'null'], minimum: 0 },
   estimate: { type: ['string', 'number', 'null'] },
+  beforeId: { type: 'integer', minimum: 1 },
+  afterId: { type: 'integer', minimum: 1 },
 };
 
 function parseDate(v: string | null | undefined): string | null {
@@ -170,6 +194,20 @@ export function registerStructureRoutes(app: FastifyInstance, ctx: AppContext): 
   /** Folder ids in request bodies must be in the same project (null = the project's root). */
   const assertFolder = (id: number | null, projectId: number) => {
     if (id !== null) access.inProject('folders', id, projectId, `Folder ${id}`);
+  };
+  /** beforeId/afterId from a body: at most one, an epoch in the project; folderId, if also given, must be that epoch's folder. */
+  const placement = (b: EpochBody, projectId: number): { refId: number; where: 'before' | 'after' } | null => {
+    if (b.beforeId !== undefined && b.afterId !== undefined) throw badRequest('Give beforeId or afterId, not both');
+    const refId = b.beforeId ?? b.afterId;
+    if (refId === undefined) return null;
+    access.inProject('epochs', refId, projectId, `Epoch ${refId}`);
+    if (has(b, 'folderId')) {
+      const ref = db.prepare('SELECT folder_id FROM epochs WHERE id = ?').get(refId) as { folder_id: number | null };
+      if ((b.folderId ?? null) !== ref.folder_id) {
+        throw badRequest(`Epoch ${refId} is in another folder. Leave folderId out: the epoch goes into that epoch's folder.`);
+      }
+    }
+    return { refId, where: b.beforeId !== undefined ? 'before' : 'after' };
   };
   const epochIn = (req: FastifyRequest, raw: string) => {
     const id = parseId(raw, 'epoch');
@@ -200,22 +238,27 @@ export function registerStructureRoutes(app: FastifyInstance, ctx: AppContext): 
       const name = nonEmpty(b.name ?? '', 'Name', 200);
       const folderId = b.folderId ?? null;
       assertFolder(folderId, pid);
-      const res = db
-        .prepare(
-          `INSERT INTO epochs (project_id, name, description, color, folder_id, target_date, estimate_minutes, sort_order)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          pid,
-          name,
-          b.description ?? '',
-          b.color ? assertColor(b.color) : '#6366f1',
-          folderId,
-          parseDate(b.targetDate),
-          estimateFrom(b),
-          nextOrder(db, pid, 'epochs', 'folder_id', folderId),
-        );
-      const id = Number(res.lastInsertRowid);
+      const place = placement(b, pid);
+      const id = tx(db, () => {
+        const res = db
+          .prepare(
+            `INSERT INTO epochs (project_id, name, description, color, folder_id, target_date, estimate_minutes, sort_order)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            pid,
+            name,
+            b.description ?? '',
+            b.color ? assertColor(b.color) : '#6366f1',
+            folderId,
+            parseDate(b.targetDate),
+            estimateFrom(b),
+            nextOrder(db, pid, 'epochs', 'folder_id', folderId),
+          );
+        const newId = Number(res.lastInsertRowid);
+        if (place) placeEpoch(db, pid, newId, place.refId, place.where);
+        return newId;
+      });
       bus.emit({ kind: 'epochs', id, actor });
       reply.code(201);
       return getEpoch(db, id);
@@ -240,16 +283,18 @@ export function registerStructureRoutes(app: FastifyInstance, ctx: AppContext): 
       if (b.color !== undefined) set('color', assertColor(b.color));
       if (has(b, 'targetDate')) set('target_date', parseDate(b.targetDate));
       if (has(b, 'estimate') || has(b, 'estimateMinutes')) set('estimate_minutes', estimateFrom(b));
-      const moving = has(b, 'folderId');
+      const place = placement(b, project.id);
+      const moving = has(b, 'folderId') && !place;
       const folderId = b.folderId ?? null;
       if (moving) assertFolder(folderId, project.id);
-      if (sets.length || moving) {
+      if (sets.length || moving || place) {
         tx(db, () => {
           if (sets.length) {
             set('updated_at', nowIso());
             db.prepare(`UPDATE epochs SET ${sets.join(', ')} WHERE id = ?`).run(...vals, id);
           }
           if (moving) moveEpoch(db, project.id, id, folderId);
+          if (place) placeEpoch(db, project.id, id, place.refId, place.where);
         });
         bus.emit({ kind: 'epochs', id, actor });
       }

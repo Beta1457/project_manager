@@ -2359,3 +2359,42 @@ test('API tokens can be limited to one project', async () => {
   assert.equal((await q.req('DELETE', `/api/v1/projects/${b.id}?confirm=QNB`)).status, 200);
   assert.equal((await q.req('GET', '/api/v1/tokens')).body.tokens.some((t: Json) => t.id === made.body.id), false);
 });
+
+test('epochs can be placed before or after another epoch', async () => {
+  createUser(ctx.db, 'ella', 'ella-password-1');
+  const e = await loginAs('ella', 'ella-password-1');
+  assert.equal((await e.req('POST', '/api/v1/projects', { key: 'ELA', name: 'Ella' })).status, 201);
+  const mk = async (body: Json) => {
+    const r = await e.req('POST', '/api/v1/epochs', body);
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    return r.body;
+  };
+  const order = async (folderId: number | null = null) =>
+    (await e.req('GET', '/api/v1/epochs')).body.epochs.filter((x: Json) => x.folderId === folderId).map((x: Json) => x.name);
+  const one = await mk({ name: 'One' });
+  const three = await mk({ name: 'Three' });
+  const two = await mk({ name: 'Two', afterId: one.id });
+  assert.deepEqual(await order(), ['One', 'Two', 'Three']);
+  const zero = await mk({ name: 'Zero', beforeId: one.id });
+  assert.deepEqual(await order(), ['Zero', 'One', 'Two', 'Three']);
+  assert.deepEqual((await e.req('GET', '/api/v1/epochs')).body.epochs.map((x: Json) => x.sortOrder), [1, 2, 3, 4]);
+
+  // Reorder, and keep the other fields.
+  const moved = await e.req('PATCH', `/api/v1/epochs/${three.id}`, { afterId: zero.id, name: 'Three!' });
+  assert.equal(moved.status, 200);
+  assert.deepEqual(await order(), ['Zero', 'Three!', 'One', 'Two']);
+  assert.equal((await e.req('PATCH', `/api/v1/epochs/${two.id}`, { beforeId: two.id })).status, 400);
+  assert.equal((await e.req('PATCH', `/api/v1/epochs/${two.id}`, { beforeId: one.id, afterId: one.id })).status, 400);
+
+  // Placing next to an epoch in a folder moves it into that folder; a different folderId is refused.
+  const folder = (await e.req('POST', '/api/v1/folders', { name: 'Later' })).body;
+  const inFolder = await mk({ name: 'Folded', folderId: folder.id });
+  assert.equal((await e.req('PATCH', `/api/v1/epochs/${two.id}`, { afterId: inFolder.id, folderId: null })).status, 400);
+  assert.equal((await e.req('PATCH', `/api/v1/epochs/${two.id}`, { beforeId: inFolder.id })).status, 200);
+  assert.deepEqual(await order(folder.id), ['Two', 'Folded']);
+  assert.deepEqual(await order(), ['Zero', 'Three!', 'One']);
+
+  // Someone else's epoch can't be a reference point.
+  const alices = (await call('GET', '/api/v1/epochs')).body.epochs[0];
+  if (alices) assert.equal((await e.req('POST', '/api/v1/epochs', { name: 'X', afterId: alices.id })).status, 404);
+});

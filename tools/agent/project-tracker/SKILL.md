@@ -153,13 +153,15 @@ Import matches boxes by id, then by label (in a parent with the same label first
 ```
 pm epoch create --name "Version 1.0" --color #f59e0b --folder "Releases" --estimate 20h --target 2026-12-15 --desc-file <tmp.md>
 pm epoch update "Version 1.0" --folder root            # move an epoch (any create flag can be changed)
+pm epoch create --name "Version 1.1" --after "Version 1.0"   # new epoch right after another (default: last)
+pm epoch update "Hotfixes" --before "Version 1.1"      # reorder: epochs have a user-set order in their folder
 pm task update APP-12 --epoch "Version 1.0"            # move a task into an epoch
 pm task update APP-12 --folder "Backlog"               # take it out of its epoch into a folder (inbox = no folder)
 pm folder create --name "Releases" [--parent "Planning"]
 pm folder rename "Releases" --name "Milestones"  |  pm folder move "Milestones" --parent root  |  pm folder delete "Old"
 ```
 
-Deleting a folder moves its contents up a level; deleting an epoch keeps its tasks. Folder and epoch names are case-insensitive; if a name is ambiguous the CLI says so — use the id. Before a large reorganisation the user asked for, run `pm backup` first.
+`pm epoch list` (and `GET /api/v1/epochs`) gives epochs in the user's order; anything that shows them in order, like a roadmap, should use that order (`sortOrder`), not epoch ids. Deleting a folder moves its contents up a level; deleting an epoch keeps its tasks. Folder and epoch names are case-insensitive; if a name is ambiguous the CLI says so — use the id. Before a large reorganisation the user asked for, run `pm backup` first.
 
 ## Design documents & images
 
