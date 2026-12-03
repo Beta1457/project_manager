@@ -254,6 +254,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE folders ADD COLUMN color TEXT;
   `,
+  // v9: an API token can be limited to one project (NULL: all of its owner's projects, as tokens were before).
+  // Deleting the project deletes its tokens.
+  `
+  ALTER TABLE api_tokens ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE;
+  `,
 ];
 
 /** Gives the data from before projects existed to the first user, as a project with the key "T". */

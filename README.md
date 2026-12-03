@@ -104,9 +104,9 @@ The integration is a **skill** (instructions in the open Agent Skills format) pl
 
 It works both ways. Jot an idea on your phone, photos included, then tell your agent *"work on APP-14"* or *"look at my new ideas"*. It reads the task and its images, fills in the details and builds it.
 
-**1. Create an API token.** In the web app, go to **Settings → API tokens** and create one per computer, e.g. `claude-desktop` and `claude-laptop`. Each token keeps its own timer and shows up under its own name in activity logs. The token is shown only once, so copy it straight away. It acts as you, in any of your projects.
+**1. Create an API token.** In the web app, open **Settings**, pick the project the code belongs to (make it first with **+ New project** if it's new), and create a token under its **API tokens**. Make one per computer, e.g. `claude-desktop` and `claude-laptop`. Each token keeps its own timer and shows up under its own name in activity logs. The token is shown only once, so copy it straight away. It acts as you, in that project only. Tokens made before tokens belonged to a project work in all of your projects; Settings lists them under **Tokens for all projects**, where you can limit each one to a project.
 
-**2. Run the installer** from the top folder of your code project (where you open your editor or start your agent). It asks which agent you use, asks for the token without showing it, lets you pick one of your projects or create a new one, and checks every step.
+**2. Run the installer** from the top folder of your code project (where you open your editor or start your agent). It asks which agent you use, asks for the token without showing it, uses the token's project (an older all-projects token lets you pick one of your projects or create a new one), and checks every step.
 
 On the computer running the Project Manager:
 

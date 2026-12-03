@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, V1 } from '../api';
@@ -14,24 +14,52 @@ import { askConfirm } from '../components/Confirm';
 import { ColorInput, Credit, StatusPill, TypeBadge } from '../components/Bits';
 import { TemplateEditor, TemplateSummary } from '../components/Templates';
 
-interface Token { id: number; name: string; prefix: string; createdAt: string; lastUsedAt: string | null; owner: string }
+interface Token {
+  id: number;
+  name: string;
+  prefix: string;
+  /** null: the token works in all of its owner's projects (tokens made before tokens belonged to a project). */
+  projectId: number | null;
+  projectKey: string | null;
+  projectName: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
 interface UserRow { id: number; username: string; isAdmin: boolean; projectCount: number; createdAt: string }
 interface Backups { intervalHours: number; keep: number; directory: string; backups: Array<{ name: string; size: number; createdAt: string }> }
 
+const useTokens = () => useQuery({ queryKey: ['tokens'], queryFn: () => api.get<{ tokens: Token[] }>(`${V1}/tokens`) });
+
 export function SettingsPage() {
   const isAdmin = useMe().data?.user.isAdmin ?? false;
+  const { project } = useProject();
   return (
     <>
       <PageHeader title="Settings" />
       <div className="content">
         <div className="stack" style={{ maxWidth: 760 }}>
+          <ProjectPicker />
+          {/* Everything in this frame belongs to one project; the colour and the header say which. */}
+          <section className="project-settings stack" style={{ '--proj': project.color } as CSSProperties}
+            aria-labelledby="project-settings-title">
+            <header className="project-settings-head">
+              <span className="project-dot" aria-hidden="true" />
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div className="tiny muted project-settings-kicker">Project settings</div>
+                <h2 id="project-settings-title" className="project-settings-title">{project.name}</h2>
+              </div>
+              <span className="key project-key-chip">{project.key}</span>
+            </header>
+            <ProjectDetails />
+            <Tokens />
+            <BoardColumns />
+            <Types />
+            <Categories />
+            <Templates />
+          </section>
+          <h2 className="settings-group-title">Account{isAdmin ? ' and server' : ''}</h2>
           <Account />
-          <Projects />
-          <BoardColumns />
-          <Types />
-          <Categories />
-          <Templates />
-          <Tokens />
+          <AllProjectTokens />
           {isAdmin && <Users />}
           {isAdmin && <BackupsCard />}
           <Credit />
@@ -41,13 +69,8 @@ export function SettingsPage() {
   );
 }
 
-/** "for My game": the settings below this point apply to the current project only. */
-function ForProject() {
-  const { project } = useProject();
-  return <span className="small muted" style={{ fontWeight: 400 }}> · {project.name}</span>;
-}
-
-function Projects() {
+/** One tab per project: picking one opens it (everywhere in the app) and shows its settings below. */
+function ProjectPicker() {
   const { project: current, projects, switchTo } = useProject();
   const [adding, setAdding] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -63,11 +86,23 @@ function Projects() {
         {!adding && <button className="btn btn-sm" onClick={() => setAdding(true)}>+ New project</button>}
       </div>
       <p className="small muted" style={{ margin: 0 }}>
-        Each project has its own board, epochs, files, diagram, task types and categories. Only you can see your projects.
+        Each project has its own board, epochs, files, diagram, task types, categories, templates and API tokens. Pick one to see and
+        change its settings. Only you can see your projects.
       </p>
-      {projects.map((p) => (
-        <ProjectRow key={p.id} project={p} current={p.id === current.id} onOpen={() => switchTo(p.id)} />
-      ))}
+      <div className="project-tabs" role="group" aria-label="Choose a project">
+        {projects.map((p) => {
+          const on = p.id === current.id;
+          return (
+            <button key={p.id} type="button" className={`project-tab${on ? ' on' : ''}`} aria-pressed={on}
+              style={{ '--proj': p.color } as CSSProperties} onClick={() => !on && switchTo(p.id)}>
+              <span className="project-dot" aria-hidden="true" />
+              <span className="project-tab-name">{p.name}</span>
+              <span className="key">{p.key}</span>
+              <span className="tiny project-tab-count">{p.openTaskCount} open</span>
+            </button>
+          );
+        })}
+      </div>
       {adding && (
         <div className="card panel stack">
           <div className="row"><b className="grow">New project</b><button className="btn btn-ghost btn-sm" onClick={() => setAdding(false)}>Cancel</button></div>
@@ -78,7 +113,9 @@ function Projects() {
   );
 }
 
-function ProjectRow({ project: p, current, onOpen }: { project: Project; current: boolean; onOpen: () => void }) {
+/** The open project's name, key and colour, and deleting it. */
+function ProjectDetails() {
+  const { project: p } = useProject();
   const mutate = useMutate();
   const toast = useToast();
   const [key, setKey] = useState(p.key);
@@ -96,7 +133,7 @@ function ProjectRow({ project: p, current, onOpen }: { project: Project; current
       title: `Change the key from ${p.key} to ${next}?`,
       body:
         `Every task is renamed (${p.key}-12 becomes ${next}-12). ` +
-        `Notes, commits and messages elsewhere that mention ${p.key}-… keep the old key.`,
+        `Notes, commits and messages elsewhere that mention ${p.key}-… keep the old key, and each repo’s .pm.json still names ${p.key} until you change it.`,
       confirmLabel: 'Change key',
       danger: false,
     });
@@ -107,7 +144,7 @@ function ProjectRow({ project: p, current, onOpen }: { project: Project; current
     const ok = await askConfirm({
       title: `Delete ${p.name}?`,
       body:
-        `Everything in it will be deleted: ${plural(p.taskCount, 'task')}, epochs, folders, files, diagrams and time entries. ` +
+        `Everything in it will be deleted: ${plural(p.taskCount, 'task')}, epochs, folders, files, diagrams, time entries and the API tokens made for it. ` +
         'This can’t be undone (a backup made before now would still have it).',
       confirmLabel: 'Delete project',
       typeToConfirm: p.key,
@@ -117,19 +154,19 @@ function ProjectRow({ project: p, current, onOpen }: { project: Project; current
   };
 
   return (
-    <div className="project-row">
-      <ColorInput value={p.color} label={`${p.name} colour`} onCommit={(color) => patch({ color })} />
-      <input value={key} maxLength={10} aria-label={`${p.name} key`} style={{ width: '7.5em', fontFamily: 'ui-monospace, Consolas, monospace' }}
-        onChange={(e) => setKey(e.target.value.toUpperCase())} onBlur={saveKey}
-        onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
-      <input key={p.name} defaultValue={p.name} aria-label="Project name" maxLength={100}
-        onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== p.name) void patch({ name: v }); }} />
-      <div className="row nowrap">
-        {current ? <span className="current">Current</span> : <button className="btn btn-sm" onClick={onOpen}>Open</button>}
-        <button className="btn btn-ghost btn-danger btn-sm" aria-label={`Delete project ${p.name}`} onClick={remove}>✕</button>
+    <section className="card panel stack">
+      <h3>Details</h3>
+      <div className="project-row">
+        <ColorInput value={p.color} label="Project colour" onCommit={(color) => patch({ color })} />
+        <input value={key} maxLength={10} aria-label="Project key" style={{ width: '7.5em', fontFamily: 'ui-monospace, Consolas, monospace' }}
+          onChange={(e) => setKey(e.target.value.toUpperCase())} onBlur={saveKey}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+        <input key={p.name} defaultValue={p.name} aria-label="Project name" maxLength={100}
+          onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== p.name) void patch({ name: v }); }} />
+        <button className="btn btn-ghost btn-danger btn-sm" onClick={remove}>Delete project</button>
       </div>
-      <div className="tiny muted" style={{ gridColumn: '2 / -1' }}>{p.openTaskCount} open · {p.taskCount} total</div>
-    </div>
+      <div className="tiny muted">{p.openTaskCount} open · {p.taskCount} total. The key starts every task’s name ({p.key}-1, {p.key}-2…).</div>
+    </section>
   );
 }
 
@@ -168,7 +205,7 @@ function Categories() {
   const [color, setColor] = useState('#2563eb');
   return (
     <section className="card panel stack">
-      <h2>Categories<ForProject /></h2>
+      <h3>Categories</h3>
       {meta?.categories.map((c) => (
         <div key={c.id} className="row nowrap">
           <ColorInput value={c.color} label={`${c.name} color`} onCommit={(color) => mutate(() => api.patch(`${V1}/categories/${c.id}`, { color }), ['categories'])} />
@@ -206,7 +243,7 @@ function Templates() {
   return (
     <section className="card panel stack">
       <div className="row">
-        <h2 className="grow">Task templates<ForProject /></h2>
+        <h3 className="grow">Task templates</h3>
         <button className="btn btn-sm" onClick={() => setEditing('new')}>+ New template</button>
       </div>
       <p className="small muted" style={{ margin: 0 }}>
@@ -238,7 +275,7 @@ function Types() {
   const [color, setColor] = useState('#0891b2');
   return (
     <section className="card panel stack">
-      <h2>Task types<ForProject /></h2>
+      <h3>Task types</h3>
       <p className="small muted" style={{ margin: 0 }}>Each type gets a coloured badge on cards and in the list.</p>
       {meta?.types.map((t) => (
         <div key={t} className="row nowrap">
@@ -269,7 +306,7 @@ function BoardColumns() {
   const mutate = useMutate();
   return (
     <section className="card panel stack">
-      <h2>Board column colours<ForProject /></h2>
+      <h3>Board column colours</h3>
       {meta?.statuses.map((s) => (
         <div key={s.id} className="row nowrap">
           <ColorInput value={s.color} label={`${s.label} color`} onCommit={(color) => mutate(() => api.patch(`${V1}/statuses/${s.id}`, { color }), ['types'])} />
@@ -280,64 +317,130 @@ function BoardColumns() {
   );
 }
 
-function Tokens() {
-  const { data } = useQuery({ queryKey: ['tokens'], queryFn: () => api.get<{ tokens: Token[] }>(`${V1}/tokens`) });
+/** Shows a new token once, with Copy. */
+function NewToken({ token, onDone }: { token: string; onDone: () => void }) {
+  const toast = useToast();
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <b>Copy this token now — it won't be shown again:</b>
+      <div className="token-box">{token}</div>
+      <div className="row">
+        <button
+          className="btn btn-sm"
+          onClick={async () =>
+            (await copyText(token)) ? toast('Token copied') : toast('Could not copy — select the token above and copy it manually', 'error')
+          }
+        >
+          Copy
+        </button>
+        <button className="btn btn-sm" onClick={onDone}>Done</button>
+      </div>
+    </div>
+  );
+}
+
+function TokenRow({ token: t, children }: { token: Token; children?: ReactNode }) {
   const qc = useQueryClient();
   const mutate = useMutate();
-  const toast = useToast();
+  const revoke = async () => {
+    const ok = await askConfirm({
+      title: `Revoke the token "${t.name}"?`,
+      body: 'Anything using it, such as a coding agent’s pm tool, will stop working until it gets a new token.',
+      confirmLabel: 'Revoke token',
+    });
+    if (!ok) return;
+    await mutate(() => api.del(`${V1}/tokens/${t.id}`), []);
+    void qc.invalidateQueries({ queryKey: ['tokens'] });
+  };
+  return (
+    <div className="token-row small">
+      <b>{t.name}</b>
+      <span className="key">{t.prefix}…</span>
+      <span className="grow muted">created {timeAgo(t.createdAt)} · {t.lastUsedAt ? `used ${timeAgo(t.lastUsedAt)}` : 'never used'}</span>
+      <div className="row nowrap">
+        {children}
+        <button className="btn btn-sm btn-danger" aria-label={`Revoke token ${t.name}`} onClick={revoke}>Revoke</button>
+      </div>
+    </div>
+  );
+}
+
+/** The open project's tokens: each works in this project only. */
+function Tokens() {
+  const { data } = useTokens();
+  const qc = useQueryClient();
+  const mutate = useMutate();
   const { project } = useProject();
   const [name, setName] = useState('claude');
   const [created, setCreated] = useState<string | null>(null);
-  const refresh = () => qc.invalidateQueries({ queryKey: ['tokens'] });
+  const mine = data?.tokens.filter((t) => t.projectId === project.id) ?? [];
+  const everywhere = data?.tokens.filter((t) => t.projectId === null).length ?? 0;
   return (
     <section className="card panel stack">
-      <h2>API tokens</h2>
+      <h3>API tokens</h3>
       <p className="small muted" style={{ margin: 0 }}>
-        Tokens let coding agents (Claude Code, Codex, Cursor…) and scripts use the API as you, in any of your projects (each repo’s <code>.pm.json</code> says which).
-        The token name appears in task activity (e.g. “claude moved {project.key}-4 to Alpha QA”).
+        A token lets a coding agent (Claude Code, Codex, Cursor…) or a script use the API as you, in <b>{project.name}</b> only. Make one per
+        repo; the agent installer saves it in that repo’s <code>.pm.json</code>. The token name appears in task activity (e.g. “claude moved{' '}
+        {project.key}-4 to Alpha QA”).
       </p>
-      {created && (
-        <div className="stack" style={{ gap: 6 }}>
-          <b>Copy this token now — it won't be shown again:</b>
-          <div className="token-box">{created}</div>
-          <div className="row">
-            <button
-              className="btn btn-sm"
-              onClick={async () =>
-                (await copyText(created)) ? toast('Token copied') : toast('Could not copy — select the token above and copy it manually', 'error')
-              }
-            >
-              Copy
-            </button>
-            <button className="btn btn-sm" onClick={() => setCreated(null)}>Done</button>
-          </div>
-        </div>
+      {created && <NewToken token={created} onDone={() => setCreated(null)} />}
+      {mine.map((t) => <TokenRow key={t.id} token={t} />)}
+      {data && mine.length === 0 && <p className="small muted" style={{ margin: 0 }}>No tokens for this project yet.</p>}
+      {everywhere > 0 && (
+        <p className="small muted" style={{ margin: 0 }}>
+          {plural(everywhere, 'older token')} also {everywhere === 1 ? 'works' : 'work'} here, because {everywhere === 1 ? 'it isn’t' : 'they aren’t'} limited
+          to one project. See <a href="#all-project-tokens">Tokens for all projects</a> below.
+        </p>
       )}
-      {data?.tokens.map((t) => (
-        <div key={t.id} className="row nowrap small">
-          <b>{t.name}</b>
-          <span className="key">{t.prefix}…</span>
-          <span className="grow muted">created {timeAgo(t.createdAt)} · {t.lastUsedAt ? `used ${timeAgo(t.lastUsedAt)}` : 'never used'}</span>
-          <button className="btn btn-sm btn-danger" onClick={async () => {
-            const ok = await askConfirm({
-              title: 'Revoke token?',
-              body: `Anything using "${t.name}", such as a coding agent’s pm tool, will stop working until it gets a new token.`,
-              confirmLabel: 'Revoke token',
-            });
-            if (!ok) return;
-            await mutate(() => api.del(`${V1}/tokens/${t.id}`), []);
-            void refresh();
-          }}>Revoke</button>
-        </div>
-      ))}
       <form className="row nowrap" onSubmit={async (e) => {
         e.preventDefault();
-        const r = await mutate(() => api.post<{ token: string }>(`${V1}/tokens`, { name }), []);
-        if (r) { setCreated(r.token); void refresh(); }
+        const r = await mutate(() => api.post<{ token: string }>(`${V1}/tokens`, { name, projectId: project.id }), []);
+        if (r) { setCreated(r.token); void qc.invalidateQueries({ queryKey: ['tokens'] }); }
       }}>
-        <input placeholder="Token name" value={name} onChange={(e) => setName(e.target.value)} />
+        <input placeholder="Token name" aria-label="New token name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
         <button className="btn" type="submit" disabled={!name.trim()}>Create token</button>
       </form>
+    </section>
+  );
+}
+
+/** Tokens made before tokens belonged to a project: they work everywhere until they're limited to one. */
+function AllProjectTokens() {
+  const { data } = useTokens();
+  const { projects } = useProject();
+  const qc = useQueryClient();
+  const mutate = useMutate();
+  const everywhere = data?.tokens.filter((t) => t.projectId === null) ?? [];
+  if (everywhere.length === 0) return null;
+  const limit = async (t: Token, projectId: number) => {
+    const p = projects.find((x) => x.id === projectId);
+    if (!p) return;
+    const ok = await askConfirm({
+      title: `Limit "${t.name}" to ${p.name}?`,
+      body: `It will only work in ${p.name} (${p.key}). A repo that uses it for another project will get “not found” until it has a token for that project.`,
+      confirmLabel: 'Limit token',
+      danger: false,
+    });
+    if (!ok) return;
+    await mutate(() => api.patch(`${V1}/tokens/${t.id}`, { projectId }), [], `${t.name} now works in ${p.name} only`);
+    void qc.invalidateQueries({ queryKey: ['tokens'] });
+  };
+  return (
+    <section id="all-project-tokens" className="card panel stack">
+      <h2>Tokens for all projects</h2>
+      <p className="small muted" style={{ margin: 0 }}>
+        These were made before tokens belonged to a project, so they work in every project you have. Limit each one to the project its
+        repo uses, or revoke it and make a new one in that project’s settings above.
+      </p>
+      {everywhere.map((t) => (
+        <TokenRow key={t.id} token={t}>
+          <select aria-label={`Limit ${t.name} to a project`} value="" className="btn-sm"
+            onChange={(e) => e.target.value && void limit(t, Number(e.target.value))}>
+            <option value="">Limit to…</option>
+            {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.key})</option>)}
+          </select>
+        </TokenRow>
+      ))}
     </section>
   );
 }

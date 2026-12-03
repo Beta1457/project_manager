@@ -653,7 +653,31 @@ html.dock-dragging, html.dock-dragging * { cursor: grabbing !important; user-sel
 .project-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--project, var(--primary)); flex: none; }
 .project-chip { flex: none; font: 700 0.72rem ui-monospace, Consolas, monospace; padding: 3px 8px; border-radius: 999px; max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
 .project-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
-.project-row .current { font-size: 0.72rem; font-weight: 700; color: var(--primary); }
+/* Settings: a tab per project, then one frame in the open project's colour (--proj) around everything that belongs to it. */
+.project-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.project-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border);
+  background: var(--surface-2); color: var(--text); font: inherit; cursor: pointer; max-width: 100%; }
+.project-tab:hover { border-color: var(--proj); }
+.project-tab.on { border: 2px solid var(--proj); background: color-mix(in srgb, var(--proj) 14%, var(--surface)); font-weight: 600; cursor: default; }
+.project-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.project-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.project-tab-count { color: var(--muted); }
+.project-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--proj); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.15); }
+.project-settings { padding: 12px; border: 2px solid var(--proj); border-top-width: 6px; border-radius: calc(var(--radius) + 4px);
+  background: color-mix(in srgb, var(--proj) 7%, var(--bg)); }
+.project-settings-head { display: flex; align-items: center; gap: 10px; padding: 2px 4px; }
+.project-settings-head .project-dot { width: 18px; height: 18px; }
+.project-settings-kicker { text-transform: uppercase; letter-spacing: 0.06em; font-weight: 700; }
+.project-settings-title { font-size: 1.35rem; overflow-wrap: anywhere; }
+.project-key-chip { flex: none; padding: 2px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); }
+.settings-group-title { margin-top: 12px; font-size: 1.2rem; }
+.token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.token-row > .grow { min-width: 12em; }
+@media (max-width: 560px) {
+  .project-row { grid-template-columns: auto auto minmax(0, 1fr); }
+  .project-row > button { grid-column: 1 / -1; justify-self: start; }
+  .project-settings { padding: 8px; }
+}
 
 /* Task templates: the summary in New task and Settings, rows in Settings, sub-task boxes in the editor. */
 .template-summary { display: grid; gap: 2px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); overflow-wrap: anywhere; }

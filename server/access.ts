@@ -7,7 +7,7 @@ import { requestContext } from './request-context.ts';
 
 /**
  * Who may see what. Every project belongs to one user, and only that user can see or change anything in
- * it, through the web app or their API tokens. Every route goes through these helpers; anything outside the
+ * it, through the web app or their API tokens. A token limited to one project sees only that project. Every route goes through these helpers; anything outside the
  * caller's projects is reported as "not found" (never "forbidden"), so ids reveal nothing about other people.
  */
 
@@ -43,12 +43,18 @@ export function createAccess(db: DB) {
     return p;
   };
 
-  const visible = (req: FastifyRequest, row: ProjectRow | undefined): row is ProjectRow =>
-    !!row && row.owner_id === requireAuth(req).userId;
+  const visible = (req: FastifyRequest, row: ProjectRow | undefined): row is ProjectRow => {
+    const auth = requireAuth(req);
+    return !!row && row.owner_id === auth.userId && (auth.projectId === null || row.id === auth.projectId);
+  };
 
-  /** The caller's projects, oldest first. */
-  const mine = (userId: number): ProjectRow[] =>
-    db.prepare('SELECT * FROM projects WHERE owner_id = ? ORDER BY id').all(userId) as unknown as ProjectRow[];
+  /** The projects the caller can see, oldest first: all of theirs, or the one its token is limited to. */
+  const mine = (req: FastifyRequest): ProjectRow[] => {
+    const auth = requireAuth(req);
+    return (db.prepare('SELECT * FROM projects WHERE owner_id = ? ORDER BY id').all(auth.userId) as unknown as ProjectRow[]).filter(
+      (p) => auth.projectId === null || p.id === auth.projectId,
+    );
+  };
 
   /** A project by id or key ("APP"), if the caller owns it. */
   const project = (req: FastifyRequest, ref: string | number): ProjectRow => {
@@ -63,12 +69,11 @@ export function createAccess(db: DB) {
    * only project. With several projects and none named, the error lists them.
    */
   const current = (req: FastifyRequest): ProjectRow => {
-    const auth = requireAuth(req);
     const header = req.headers[PROJECT_HEADER];
     const query = (req.query as Record<string, unknown> | undefined)?.project;
     const ref = (Array.isArray(header) ? header[0] : header) || (typeof query === 'string' ? query : '');
     if (ref) return project(req, ref);
-    const own = mine(auth.userId);
+    const own = mine(req);
     if (own.length === 1) return use(own[0]);
     if (!own.length) throw badRequest('You have no projects yet. Create one first (web app: Settings → Projects, or POST /api/v1/projects).');
     throw badRequest(

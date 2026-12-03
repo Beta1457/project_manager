@@ -32,6 +32,8 @@ export interface AuthInfo {
   via: 'session' | 'token';
   /** Admins manage accounts and backups. They can't see other people's projects either. */
   isAdmin: boolean;
+  /** An API token limited to one project: the only project it can see. null: all of the user's projects. */
+  projectId: number | null;
 }
 
 declare module 'fastify' {
@@ -146,13 +148,13 @@ export function registerAuth(app: FastifyInstance, db: DB, bus: ChangeBus): void
       const token = header.slice(7).trim();
       const row = db
         .prepare(
-          `SELECT t.id, t.name, u.id AS user_id, u.username, u.is_admin FROM api_tokens t
+          `SELECT t.id, t.name, t.project_id, u.id AS user_id, u.username, u.is_admin FROM api_tokens t
            JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
         )
-        .get(sha256(token)) as { id: number; name: string; user_id: number; username: string; is_admin: number } | undefined;
+        .get(sha256(token)) as { id: number; name: string; project_id: number | null; user_id: number; username: string; is_admin: number } | undefined;
       if (!row) throw new HttpError(401, 'Invalid API token');
       db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(nowIso(), row.id);
-      req.auth = { userId: row.user_id, username: row.username, actor: row.name, via: 'token', isAdmin: !!row.is_admin };
+      req.auth = { userId: row.user_id, username: row.username, actor: row.name, via: 'token', isAdmin: !!row.is_admin, projectId: row.project_id };
       return;
     }
 
@@ -180,7 +182,7 @@ export function registerAuth(app: FastifyInstance, db: DB, bus: ChangeBus): void
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers[CSRF_HEADER] !== 'web') {
       throw forbidden(`Missing ${CSRF_HEADER} header`);
     }
-    req.auth = { userId: row.user_id, username: row.username, actor: row.username, via: 'session', isAdmin: !!row.is_admin };
+    req.auth = { userId: row.user_id, username: row.username, actor: row.username, via: 'session', isAdmin: !!row.is_admin, projectId: null };
   });
 
   // Default deny: every route needs auth unless it is listed here. Unmatched URLs (no route)
@@ -246,7 +248,12 @@ export function registerAuth(app: FastifyInstance, db: DB, bus: ChangeBus): void
 
   app.get('/api/auth/me', async (req) => {
     const auth = requireAuth(req);
-    return { user: { id: auth.userId, username: auth.username, isAdmin: auth.isAdmin }, actor: auth.actor, via: auth.via };
+    // A token limited to one project says which, so a tool can tell before it asks for another.
+    const project =
+      auth.projectId === null
+        ? null
+        : (db.prepare('SELECT id, key, name FROM projects WHERE id = ?').get(auth.projectId) as { id: number; key: string; name: string } | undefined) ?? null;
+    return { user: { id: auth.userId, username: auth.username, isAdmin: auth.isAdmin }, actor: auth.actor, via: auth.via, project };
   });
 
   app.post<{ Body: { currentPassword: string; newPassword: string } }>(

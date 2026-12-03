@@ -7,7 +7,7 @@ import { nowIso, tx } from '../db.ts';
 import { requireAuth, requireSession } from '../auth.ts';
 import type { ProjectRow } from '../access.ts';
 import { DEFAULT_TYPE_COLORS, DEFAULT_TYPES, STATUSES } from '../lib/constants.ts';
-import { badRequest, conflict } from '../lib/errors.ts';
+import { badRequest, conflict, forbidden } from '../lib/errors.ts';
 import { PROJECT_KEY_RE, assertColor, nonEmpty } from '../lib/util.ts';
 
 export interface NewProject {
@@ -105,7 +105,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   };
   const changed = (id: number, ownerId: number, actor: string) => bus.emit({ kind: 'projects', id, actor, userId: ownerId });
 
-  app.get('/api/v1/projects', async (req) => ({ projects: access.mine(requireAuth(req).userId).map(dto) }));
+  app.get('/api/v1/projects', async (req) => ({ projects: access.mine(req).map(dto) }));
 
   /** The project this request would work in (X-PM-Project header, ?project=, or your only project). */
   app.get('/api/v1/projects/current', async (req) => dto(access.current(req)));
@@ -135,6 +135,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
     },
     async (req, reply) => {
       const auth = requireAuth(req);
+      if (auth.projectId !== null) throw forbidden('This API token is limited to one project, so it can’t create others');
       const id = createProject(db, auth.userId, req.body);
       changed(id, auth.userId, auth.actor);
       reply.code(201);

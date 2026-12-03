@@ -9,15 +9,19 @@ import { deleteProject } from './projects.ts';
 
 export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { db, bus, backups, filesDir } = ctx;
+  const owns = db.prepare('SELECT 1 FROM projects WHERE id = ? AND owner_id = ?');
 
   app.get('/api/health', async () => ({ ok: true }));
 
   // ---- Live updates (Server-Sent Events) -------------------------------------
   // Each listener only hears about its own projects and its own account.
   app.get('/api/events', (req, reply) => {
-    const { userId } = requireAuth(req);
-    const owns = db.prepare('SELECT 1 FROM projects WHERE id = ? AND owner_id = ?');
-    const mayHear = (e: ChangeEvent) => e.userId === userId || (e.projectId !== undefined && !!owns.get(e.projectId, userId));
+    const { userId, projectId } = requireAuth(req);
+    // A token limited to one project hears about that project only.
+    const mayHear = (e: ChangeEvent) =>
+      projectId === null
+        ? e.userId === userId || (e.projectId !== undefined && !!owns.get(e.projectId, userId))
+        : e.projectId === projectId;
     reply.hijack();
     const res = reply.raw;
     res.writeHead(200, {
@@ -38,23 +42,38 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
   });
 
   // ---- API tokens (web UI only; everyone manages their own) ----------------------
+  // A token is limited to one project (projectId), or works in all of its owner's projects (null, as older ones do).
+  const tokenDto = db.prepare(
+    `SELECT t.id, t.name, t.prefix, t.project_id AS projectId, p.key AS projectKey, p.name AS projectName,
+       t.created_at AS createdAt, t.last_used_at AS lastUsedAt
+     FROM api_tokens t LEFT JOIN projects p ON p.id = t.project_id WHERE t.user_id = ?`,
+  );
+  /** A project id from the request body: null (all projects), or one of the caller's own projects. */
+  const tokenProject = (raw: number | null | undefined, userId: number): number | null => {
+    if (raw === undefined || raw === null) return null;
+    if (!owns.get(raw, userId)) throw notFound(`Project ${raw}`);
+    return raw;
+  };
+
   app.get('/api/v1/tokens', async (req) => {
     const auth = requireSession(req);
-    return {
-      tokens: db
-        .prepare(
-          `SELECT id, name, prefix, created_at AS createdAt, last_used_at AS lastUsedAt
-           FROM api_tokens WHERE user_id = ? ORDER BY id`,
-        )
-        .all(auth.userId),
-    };
+    return { tokens: db.prepare(`${tokenDto.sourceSQL} ORDER BY t.id`).all(auth.userId) };
   });
 
-  app.post<{ Body: { name: string } }>(
+  app.post<{ Body: { name: string; projectId?: number | null } }>(
     '/api/v1/tokens',
-    { schema: { body: { type: 'object', required: ['name'], properties: { name: { type: 'string', maxLength: 40 } } } } },
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['name'],
+          properties: { name: { type: 'string', maxLength: 40 }, projectId: { type: ['integer', 'null'], minimum: 1 } },
+        },
+      },
+    },
     async (req, reply) => {
       const auth = requireSession(req);
+      const projectId = tokenProject(req.body.projectId, auth.userId);
       const name = nonEmpty(req.body.name, 'Name', 40);
       if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw badRequest('Token name may contain letters, numbers, _ . - (it appears in activity logs)');
       // The name is the actor in activity logs and owns its own running timer, so it must not
@@ -65,12 +84,32 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       if (clash) throw conflict(`"${name}" is already used by another token or user. Pick a unique name, e.g. "claude-${auth.username}".`);
       const token = randomToken('pm_');
       const res = db
-        .prepare('INSERT INTO api_tokens (name, token_hash, prefix, user_id) VALUES (?, ?, ?, ?)')
-        .run(name, sha256(token), token.slice(0, 7), auth.userId);
+        .prepare('INSERT INTO api_tokens (name, token_hash, prefix, user_id, project_id) VALUES (?, ?, ?, ?, ?)')
+        .run(name, sha256(token), token.slice(0, 7), auth.userId, projectId);
       bus.markDirty();
       reply.code(201);
       // The plain token is only ever shown once.
-      return { id: Number(res.lastInsertRowid), name, token };
+      return { id: Number(res.lastInsertRowid), name, token, projectId };
+    },
+  );
+
+  /** Limits a token to one project, or (projectId null) lets it work in all of them again. */
+  app.patch<{ Params: { id: string }; Body: { projectId: number | null } }>(
+    '/api/v1/tokens/:id',
+    {
+      schema: {
+        body: { type: 'object', required: ['projectId'], properties: { projectId: { type: ['integer', 'null'], minimum: 1 } } },
+      },
+    },
+    async (req) => {
+      const auth = requireSession(req);
+      const id = parseId(req.params.id, 'token');
+      const projectId = tokenProject(req.body.projectId, auth.userId);
+      if (!db.prepare('UPDATE api_tokens SET project_id = ? WHERE id = ? AND user_id = ?').run(projectId, id, auth.userId).changes) {
+        throw notFound(`Token ${id}`);
+      }
+      bus.markDirty();
+      return db.prepare(`${tokenDto.sourceSQL} AND t.id = ?`).get(auth.userId, id);
     },
   );
 

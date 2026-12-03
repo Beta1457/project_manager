@@ -143,8 +143,8 @@ const INVALIDATE: Record<string, string[]> = {
   diagrams: ['diagrams', 'diagram'],
   templates: ['templates'],
   time: ['time', 'running', 'tasks', 'task', 'epochs', 'epoch'],
-  // A new key renames every task key; a new name or colour shows in the switcher.
-  projects: ['projects', 'meta', 'tasks', 'task', 'tree', 'time', 'running', 'users'],
+  // A new key renames every task key; a new name or colour shows in the switcher; a deleted project takes its tokens.
+  projects: ['projects', 'meta', 'tasks', 'task', 'tree', 'time', 'running', 'users', 'tokens'],
   // Changes in one of your other projects only touch what is shown across projects.
   'elsewhere:tasks': ['projects'],
   'elsewhere:time': ['running'],

@@ -6,10 +6,10 @@ Base URL: `http://<server>:<port>` (port 8080 unless you chose another one in `n
 
 | Method | How |
 |---|---|
-| Scripts / coding agents | `Authorization: Bearer pm_...`. Each person creates their own tokens in **Settings → API tokens**. A token acts as the person who made it, in any of their projects. Its name is recorded as the actor in activity logs and owns its own running timer, so token names are unique on the server and can't match a username (e.g. `claude`, `claude-bob`). |
+| Scripts / coding agents | `Authorization: Bearer pm_...`. Each person creates their own tokens in **Settings**, under a project's **API tokens**. A token acts as the person who made it, in that one project: other projects answer 404, and it can't create projects (403). Tokens made before tokens belonged to a project (`projectId: null`) work in all of their owner's projects. Its name is recorded as the actor in activity logs and owns its own running timer, so token names are unique on the server and can't match a username (e.g. `claude`, `claude-bob`). |
 | Web UI | `POST /api/auth/login {username, password, remember}` sets an HTTP-only cookie. Cookie-authenticated writes must send header `x-pm-client: web` (CSRF guard). |
 
-`GET /api/auth/me` → `{user: {id, username, isAdmin}, actor, via}` · `POST /api/auth/logout` · `POST /api/auth/password {currentPassword, newPassword}` · `GET /api/auth/status` → `{setupRequired}` (no auth) · `GET /api/health` (no auth)
+`GET /api/auth/me` → `{user: {id, username, isAdmin}, actor, via, project}` (`project` is `{id, key, name}` for a token limited to one project, otherwise null) · `POST /api/auth/logout` · `POST /api/auth/password {currentPassword, newPassword}` · `GET /api/auth/status` → `{setupRequired}` (no auth) · `GET /api/health` (no auth)
 
 ## Projects
 
@@ -159,7 +159,7 @@ Endpoints:
 
 The first account created on a server is an admin. Admins manage accounts and see the backup list; they still can't see other people's projects.
 
-- Tokens (web session only; everyone manages their own): `GET /api/v1/tokens` · `POST /api/v1/tokens {name}` (the plain token is returned once and only its hash is stored; 409 if the name is taken by a token or user) · `DELETE /api/v1/tokens/:id`
+- Tokens (web session only; everyone manages their own): `GET /api/v1/tokens` (each with `projectId`, `projectKey`, `projectName`) · `POST /api/v1/tokens {name, projectId?}` (the plain token is returned once and only its hash is stored; 409 if the name is taken by a token or user; `projectId` limits it to one of your projects, null or left out: all of them) · `PATCH /api/v1/tokens/:id {projectId}` (limit a token to a project, or null to lift the limit) · `DELETE /api/v1/tokens/:id`. Deleting a project deletes the tokens limited to it.
 - Accounts (web session, admins only): `GET /api/v1/users` → `{users[{id, username, isAdmin, createdAt, projectCount}]}` · `POST /api/v1/users {username, password, admin?}` · `DELETE /api/v1/users/:id[?deleteProjects=true]` (409 while the account owns projects, unless `deleteProjects=true`, which deletes them too; you can't delete yourself)
 - Backups: `GET /api/v1/backups` (web session, admins only: a backup holds every account's projects) · `POST /api/v1/backups` (back up now; anyone, tokens included; for non-admins at most one new backup a minute, otherwise the latest is returned)
 

@@ -2290,3 +2290,51 @@ test('projects are private: another account gets "not found" for everything in t
   assert.equal((await call('DELETE', `/api/v1/users/${mUser.id}?deleteProjects=true`)).status, 200);
   assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?').get(own.id)?.n, 0);
 });
+
+test('API tokens can be limited to one project', async () => {
+  createUser(ctx.db, 'quinn', 'quinn-password-1');
+  const q = await loginAs('quinn', 'quinn-password-1');
+  const a = (await q.req('POST', '/api/v1/projects', { key: 'QNA', name: 'Quinn A' })).body;
+  const b = (await q.req('POST', '/api/v1/projects', { key: 'QNB', name: 'Quinn B' })).body;
+  assert.ok(a.id && b.id);
+  const inB = (await q.req('POST', '/api/v1/tasks', { title: 'Only in B' }, { 'x-pm-project': 'QNB' })).body;
+  assert.ok(inB.key);
+
+  // Someone else's project can't be chosen.
+  const alicesProject = (await call('GET', '/api/v1/projects')).body.projects[0];
+  assert.equal((await q.req('POST', '/api/v1/tokens', { name: 'quinn-x', projectId: alicesProject.id })).status, 404);
+
+  const made = await q.req('POST', '/api/v1/tokens', { name: 'quinn-a', projectId: a.id });
+  assert.equal(made.status, 201);
+  assert.equal(made.body.projectId, a.id);
+  const listed = (await q.req('GET', '/api/v1/tokens')).body.tokens.find((t: Json) => t.name === 'quinn-a');
+  assert.equal(listed.projectKey, 'QNA');
+  assert.equal(listed.token, undefined, 'the plain token is never listed');
+
+  q.useToken(made.body.token);
+  const me = (await q.req('GET', '/api/auth/me')).body;
+  assert.deepEqual(me.project, { id: a.id, key: 'QNA', name: 'Quinn A' });
+  assert.deepEqual((await q.req('GET', '/api/v1/projects')).body.projects.map((p: Json) => p.key), ['QNA']);
+  assert.equal((await q.req('GET', '/api/v1/tasks')).status, 200, 'its project is the default');
+  assert.equal((await q.req('GET', '/api/v1/tasks', undefined, { 'x-pm-project': 'QNB' })).status, 404);
+  assert.equal((await q.req('GET', `/api/v1/tasks/${inB.key}`)).status, 404);
+  assert.equal((await q.req('POST', '/api/v1/projects', { key: 'QNC', name: 'Quinn C' })).status, 403);
+
+  // Back on the web session: lift the limit, then limit it again.
+  q.useToken('');
+  const freed = await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: null });
+  assert.equal(freed.status, 200);
+  assert.equal(freed.body.projectId, null);
+  q.useToken(made.body.token);
+  assert.equal((await q.req('GET', '/api/v1/tasks', undefined, { 'x-pm-project': 'QNB' })).status, 200);
+  assert.equal((await q.req('GET', '/api/auth/me')).body.project, null);
+  q.useToken('');
+  assert.equal((await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: b.id })).body.projectKey, 'QNB');
+  assert.equal((await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: alicesProject.id })).status, 404);
+  const alicesToken = (await call('GET', '/api/v1/tokens')).body.tokens[0];
+  assert.equal((await q.req('PATCH', `/api/v1/tokens/${alicesToken.id}`, { projectId: null })).status, 404);
+
+  // Deleting the project deletes the tokens limited to it.
+  assert.equal((await q.req('DELETE', `/api/v1/projects/${b.id}?confirm=QNB`)).status, 200);
+  assert.equal((await q.req('GET', '/api/v1/tokens')).body.tokens.some((t: Json) => t.name === 'quinn-a'), false);
+});

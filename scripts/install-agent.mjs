@@ -13,7 +13,7 @@
 //   Windows:      irm http://SERVER:8080/integration/install.mjs -OutFile $env:TEMP\pm-install.mjs; node $env:TEMP\pm-install.mjs
 //
 // It asks for anything it needs and checks every step:
-//   - the server answers and your API token works (Settings > API tokens in the web app)
+//   - the server answers and your API token works (made in the web app: Settings, pick the project, API tokens)
 //   - which of your projects this code project tracks (or creates a new one)
 //   - which coding agent will use it, and puts the project-tracker skill (SKILL.md, the pm tool, API.md) where
 //     that agent looks:
@@ -260,19 +260,20 @@ async function main() {
   const reused = Boolean(token) && token === saved.token;
   if (!token) {
     if (!interactive) stop('No API token. Set the PM_TOKEN environment variable (no one is here to paste it).');
-    say('Create a token in the web app: Settings > API tokens (name it after this computer, e.g. claude-laptop).');
+    say('Create a token in the web app: open Settings, pick the project this code belongs to, then API tokens > Create token');
+    say('(name it after this computer, e.g. claude-laptop). New project? Make it first with Settings > + New project.');
     say('Paste it below and press Enter. Nothing appears while you paste; that is normal.');
     token = await askHidden('API token');
   }
   token = token.trim();
   if (!/^pm_[A-Za-z0-9_-]{20,}$/.test(token)) {
-    stop('That does not look like an API token (they start with pm_ and are about 46 characters). Copy it again from Settings > API tokens.');
+    stop('That does not look like an API token (they start with pm_ and are about 46 characters). Copy it again from Settings (the project, then API tokens).');
   }
   let me;
   try {
     me = await api(url, 'GET', '/api/auth/me', { token });
   } catch {
-    stop('The server rejected that token (deleted or mistyped?). Create a new one in Settings > API tokens and copy it right away; it is only shown once.');
+    stop('The server rejected that token (deleted or mistyped?). Create a new one in Settings (the project, then API tokens) and copy it right away; it is only shown once.');
   }
   ok(`${reused ? 'the saved token works' : 'token works'}: you are ${me.user.username}, and your agent's changes show up as "${me.actor}"`);
 
@@ -281,6 +282,17 @@ async function main() {
   let { projects } = await api(url, 'GET', '/api/v1/projects', { token });
   const byKey = (k) => projects.find((p) => p.key.toUpperCase() === String(k).toUpperCase());
   let project = option('project') ? byKey(option('project')) : saved.project ? byKey(saved.project) : undefined;
+  if (me.project) {
+    // A token made for one project works in that project only, so that's the one.
+    if (option('project') && option('project').toUpperCase() !== me.project.key.toUpperCase()) {
+      stop(`This token works in ${me.project.key} (${me.project.name}) only, not ${option('project')}. Make a token in that project's settings instead.`);
+    }
+    if (saved.project && saved.project.toUpperCase() !== me.project.key.toUpperCase()) {
+      say(paint(33, `.pm.json said ${saved.project}, but this token is for ${me.project.key}, so that is what is saved now.`));
+    }
+    project = byKey(me.project.key);
+    if (!project) stop(`The token's project ${me.project.key} is not visible to it. Make a new token in that project's settings.`);
+  }
   if (option('project') && !project) stop(`You have no project with the key ${option('project')}. Your projects: ${projects.map((p) => p.key).join(', ') || 'none'}.`);
   if (!project && projects.length === 1 && !interactive) project = projects[0];
   if (!project && !interactive) stop('Pick a project with --project KEY (no one is here to choose).');

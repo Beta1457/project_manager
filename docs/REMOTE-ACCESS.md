@@ -187,7 +187,7 @@ This works at home too as long as the tunnel connects there (NAT loopback, above
 
 ### Lost a device?
 
-On the server, delete its `[Peer]` block from the tunnel and save. Also revoke its API token in **Settings → API tokens** if it had one.
+On the server, delete its `[Peer]` block from the tunnel and save. Also revoke its API token in **Settings** (under its project's **API tokens**) if it had one.
 
 ## Option B: Tailscale
 
@@ -247,4 +247,4 @@ The commands below are for the server. On Windows, run them in PowerShell as the
    - **The trade-off:** away from home, `pm` asks the home address first. Before it sends the token, it checks that the Project Manager answers there. A device on another network that is at the same address and pretends to be the Project Manager could still get the token, because plain HTTP can't prove who's answering. Put the Tailscale address first (as `url`) if that matters to you; it works at home too.
    - **When no address answers** (say, while the server restarts), `pm` saves changes to tasks and time tracking and sends them once it can. See "Several addresses, and offline" in the README.
 
-To drop a lost device, remove it on the admin console's Machines page, and revoke its API token in **Settings → API tokens**.
+To drop a lost device, remove it on the admin console's Machines page, and revoke its API token in **Settings** (under its project's **API tokens**).
