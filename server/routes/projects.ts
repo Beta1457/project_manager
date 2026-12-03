@@ -8,6 +8,7 @@ import { requireAuth, requireSession } from '../auth.ts';
 import type { ProjectRow } from '../access.ts';
 import { DEFAULT_TYPE_COLORS, DEFAULT_TYPES, STATUSES } from '../lib/constants.ts';
 import { badRequest, conflict, forbidden } from '../lib/errors.ts';
+import { rekeyProjectTokens } from '../lib/tokenNames.ts';
 import { PROJECT_KEY_RE, assertColor, nonEmpty } from '../lib/util.ts';
 
 export interface NewProject {
@@ -163,6 +164,8 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       tx(db, () => {
         if (key !== p.key) assertKeyFree(db, key, p.id);
         db.prepare('UPDATE projects SET key = ?, name = ?, color = ?, updated_at = ? WHERE id = ?').run(key, name, color, nowIso(), p.id);
+        // Its tokens are named after the key: BH-claude becomes NEW-claude.
+        if (key !== p.key) rekeyProjectTokens(db, p.id, p.key, key);
       });
       changed(p.id, auth.userId, auth.actor);
       // A new key renames every task key: let open boards refresh.

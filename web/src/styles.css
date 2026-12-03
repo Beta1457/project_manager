@@ -673,6 +673,11 @@ html.dock-dragging, html.dock-dragging * { cursor: grabbing !important; user-sel
 .settings-group-title { margin-top: 12px; font-size: 1.2rem; }
 .token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .token-row > .grow { min-width: 12em; }
+.token-name { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.token-name > .key { padding: 0 2px 0 10px; color: var(--muted); }
+.token-name > input { flex: 1; min-width: 0; border: 0; background: transparent; padding-left: 2px; }
+.token-name > input:focus { outline: none; }
+.token-name:focus-within { outline: 2px solid var(--primary); outline-offset: -1px; }
 @media (max-width: 560px) {
   .project-row { grid-template-columns: auto auto minmax(0, 1fr); }
   .project-row > button { grid-column: 1 / -1; justify-self: start; }

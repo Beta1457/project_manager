@@ -261,7 +261,8 @@ async function main() {
   if (!token) {
     if (!interactive) stop('No API token. Set the PM_TOKEN environment variable (no one is here to paste it).');
     say('Create a token in the web app: open Settings, pick the project this code belongs to, then API tokens > Create token');
-    say('(name it after this computer, e.g. claude-laptop). New project? Make it first with Settings > + New project.');
+    say('(name it after this computer, e.g. claude-laptop; the project key is added in front: KEY-claude-laptop).');
+    say('New project? Make it first with Settings > + New project.');
     say('Paste it below and press Enter. Nothing appears while you paste; that is normal.');
     token = await askHidden('API token');
   }

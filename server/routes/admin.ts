@@ -4,8 +4,10 @@ import { createUser, requireAdmin, requireAuth, requireSession } from '../auth.t
 import type { ChangeEvent } from '../events.ts';
 import { badRequest, conflict, notFound } from '../lib/errors.ts';
 import { randomToken, sha256 } from '../lib/security.ts';
+import { nameForProject, nameTaken, renameToken, withProjectKey } from '../lib/tokenNames.ts';
 import { nonEmpty, parseId } from '../lib/util.ts';
 import { deleteProject } from './projects.ts';
+import { tx } from '../db.ts';
 
 export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void {
   const { db, bus, backups, filesDir } = ctx;
@@ -48,11 +50,13 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
        t.created_at AS createdAt, t.last_used_at AS lastUsedAt
      FROM api_tokens t LEFT JOIN projects p ON p.id = t.project_id WHERE t.user_id = ?`,
   );
-  /** A project id from the request body: null (all projects), or one of the caller's own projects. */
-  const tokenProject = (raw: number | null | undefined, userId: number): number | null => {
+  const projectKey = db.prepare('SELECT key FROM projects WHERE id = ? AND owner_id = ?');
+  /** A project from the request body: null (all projects), or one of the caller's own projects. */
+  const tokenProject = (raw: number | null | undefined, userId: number): { id: number; key: string } | null => {
     if (raw === undefined || raw === null) return null;
-    if (!owns.get(raw, userId)) throw notFound(`Project ${raw}`);
-    return raw;
+    const row = projectKey.get(raw, userId) as { key: string } | undefined;
+    if (!row) throw notFound(`Project ${raw}`);
+    return { id: raw, key: row.key };
   };
 
   app.get('/api/v1/tokens', async (req) => {
@@ -73,27 +77,35 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     },
     async (req, reply) => {
       const auth = requireSession(req);
-      const projectId = tokenProject(req.body.projectId, auth.userId);
-      const name = nonEmpty(req.body.name, 'Name', 40);
-      if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw badRequest('Token name may contain letters, numbers, _ . - (it appears in activity logs)');
+      const project = tokenProject(req.body.projectId, auth.userId);
+      const given = nonEmpty(req.body.name, 'Name', 40);
+      if (!/^[A-Za-z0-9_.-]+$/.test(given)) throw badRequest('Token name may contain letters, numbers, _ . - (it appears in activity logs)');
+      // A project's tokens are named after it (BH-claude), so each project can have its own "claude".
+      const name = project ? withProjectKey(project.key, given) : given;
       // The name is the actor in activity logs and owns its own running timer, so it must not
       // collide with another token or with a username.
-      const clash = db
-        .prepare('SELECT 1 FROM api_tokens WHERE name = ? COLLATE NOCASE UNION ALL SELECT 1 FROM users WHERE username = ? COLLATE NOCASE')
-        .get(name, name);
-      if (clash) throw conflict(`"${name}" is already used by another token or user. Pick a unique name, e.g. "claude-${auth.username}".`);
+      if (nameTaken(db, name)) {
+        throw conflict(
+          project
+            ? `This project already has a token named "${name}". Pick another name, e.g. "${given}-laptop".`
+            : `"${name}" is already used by another token or user. Pick a unique name, e.g. "claude-${auth.username}".`,
+        );
+      }
       const token = randomToken('pm_');
       const res = db
         .prepare('INSERT INTO api_tokens (name, token_hash, prefix, user_id, project_id) VALUES (?, ?, ?, ?, ?)')
-        .run(name, sha256(token), token.slice(0, 7), auth.userId, projectId);
+        .run(name, sha256(token), token.slice(0, 7), auth.userId, project?.id ?? null);
       bus.markDirty();
       reply.code(201);
       // The plain token is only ever shown once.
-      return { id: Number(res.lastInsertRowid), name, token, projectId };
+      return { id: Number(res.lastInsertRowid), name, token, projectId: project?.id ?? null };
     },
   );
 
-  /** Limits a token to one project, or (projectId null) lets it work in all of them again. */
+  /**
+   * Limits a token to one project, or (projectId null) lets it work in all of them again.
+   * Its name follows: claude → BH-claude, and back. Its time entries are renamed with it.
+   */
   app.patch<{ Params: { id: string }; Body: { projectId: number | null } }>(
     '/api/v1/tokens/:id',
     {
@@ -104,10 +116,15 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     async (req) => {
       const auth = requireSession(req);
       const id = parseId(req.params.id, 'token');
-      const projectId = tokenProject(req.body.projectId, auth.userId);
-      if (!db.prepare('UPDATE api_tokens SET project_id = ? WHERE id = ? AND user_id = ?').run(projectId, id, auth.userId).changes) {
-        throw notFound(`Token ${id}`);
-      }
+      const project = tokenProject(req.body.projectId, auth.userId);
+      const current = db
+        .prepare('SELECT t.name, p.key FROM api_tokens t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ? AND t.user_id = ?')
+        .get(id, auth.userId) as { name: string; key: string | null } | undefined;
+      if (!current) throw notFound(`Token ${id}`);
+      tx(db, () => {
+        renameToken(db, id, current.name, nameForProject(current.name, current.key, project?.key ?? null));
+        db.prepare('UPDATE api_tokens SET project_id = ? WHERE id = ?').run(project?.id ?? null, id);
+      });
       bus.markDirty();
       return db.prepare(`${tokenDto.sourceSQL} AND t.id = ?`).get(auth.userId, id);
     },

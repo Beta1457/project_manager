@@ -380,8 +380,8 @@ function Tokens() {
       <h3>API tokens</h3>
       <p className="small muted" style={{ margin: 0 }}>
         A token lets a coding agent (Claude Code, Codex, Cursor…) or a script use the API as you, in <b>{project.name}</b> only. Make one per
-        repo; the agent installer saves it in that repo’s <code>.pm.json</code>. The token name appears in task activity (e.g. “claude moved{' '}
-        {project.key}-4 to Alpha QA”).
+        computer; the agent installer saves it in the repo’s <code>.pm.json</code>. Its name starts with {project.key}- and appears in task
+        activity (e.g. “{project.key}-claude moved {project.key}-4 to Alpha QA”).
       </p>
       {created && <NewToken token={created} onDone={() => setCreated(null)} />}
       {mine.map((t) => <TokenRow key={t.id} token={t} />)}
@@ -397,7 +397,11 @@ function Tokens() {
         const r = await mutate(() => api.post<{ token: string }>(`${V1}/tokens`, { name, projectId: project.id }), []);
         if (r) { setCreated(r.token); void qc.invalidateQueries({ queryKey: ['tokens'] }); }
       }}>
-        <input placeholder="Token name" aria-label="New token name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
+        <label className="token-name">
+          <span className="key" aria-hidden="true">{project.key}-</span>
+          <input placeholder="name, e.g. claude-laptop" aria-label={`New token name (it starts with ${project.key}-)`} value={name} maxLength={40}
+            onChange={(e) => setName(e.target.value)} />
+        </label>
         <button className="btn" type="submit" disabled={!name.trim()}>Create token</button>
       </form>
     </section>
@@ -417,7 +421,7 @@ function AllProjectTokens() {
     if (!p) return;
     const ok = await askConfirm({
       title: `Limit "${t.name}" to ${p.name}?`,
-      body: `It will only work in ${p.name} (${p.key}). A repo that uses it for another project will get “not found” until it has a token for that project.`,
+      body: `It will only work in ${p.name} (${p.key}), and be renamed ${p.key}-${t.name} (activity it already logged keeps the old name). A repo that uses it for another project will get “not found” until it has a token for that project.`,
       confirmLabel: 'Limit token',
       danger: false,
     });

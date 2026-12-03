@@ -2307,13 +2307,24 @@ test('API tokens can be limited to one project', async () => {
   const made = await q.req('POST', '/api/v1/tokens', { name: 'quinn-a', projectId: a.id });
   assert.equal(made.status, 201);
   assert.equal(made.body.projectId, a.id);
-  const listed = (await q.req('GET', '/api/v1/tokens')).body.tokens.find((t: Json) => t.name === 'quinn-a');
+  assert.equal(made.body.name, 'QNA-quinn-a', 'a project token is named after the project');
+  const listed = (await q.req('GET', '/api/v1/tokens')).body.tokens.find((t: Json) => t.name === 'QNA-quinn-a');
   assert.equal(listed.projectKey, 'QNA');
+  // Each project can have its own "quinn-a"; one project can't have two.
+  const inOther = await q.req('POST', '/api/v1/tokens', { name: 'quinn-a', projectId: b.id });
+  assert.equal(inOther.status, 201);
+  assert.equal(inOther.body.name, 'QNB-quinn-a');
+  assert.equal((await q.req('POST', '/api/v1/tokens', { name: 'quinn-a', projectId: a.id })).status, 409);
+  assert.equal((await q.req('POST', '/api/v1/tokens', { name: 'QNA-quinn-a', projectId: a.id })).status, 409, 'the key is not added twice');
+  assert.equal((await q.req('DELETE', `/api/v1/tokens/${inOther.body.id}`)).status, 200);
   assert.equal(listed.token, undefined, 'the plain token is never listed');
 
   q.useToken(made.body.token);
   const me = (await q.req('GET', '/api/auth/me')).body;
   assert.deepEqual(me.project, { id: a.id, key: 'QNA', name: 'Quinn A' });
+  assert.equal(me.actor, 'QNA-quinn-a');
+  const inA = (await q.req('POST', '/api/v1/tasks', { title: 'Timed in A' })).body;
+  assert.equal((await q.req('POST', '/api/v1/time/start', { taskId: inA.id })).status, 201);
   assert.deepEqual((await q.req('GET', '/api/v1/projects')).body.projects.map((p: Json) => p.key), ['QNA']);
   assert.equal((await q.req('GET', '/api/v1/tasks')).status, 200, 'its project is the default');
   assert.equal((await q.req('GET', '/api/v1/tasks', undefined, { 'x-pm-project': 'QNB' })).status, 404);
@@ -2325,16 +2336,26 @@ test('API tokens can be limited to one project', async () => {
   const freed = await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: null });
   assert.equal(freed.status, 200);
   assert.equal(freed.body.projectId, null);
+  assert.equal(freed.body.name, 'quinn-a', 'the project key comes off the name');
   q.useToken(made.body.token);
   assert.equal((await q.req('GET', '/api/v1/tasks', undefined, { 'x-pm-project': 'QNB' })).status, 200);
   assert.equal((await q.req('GET', '/api/auth/me')).body.project, null);
+  assert.equal((await q.req('GET', '/api/v1/time/running')).body.entry?.taskKey, inA.key, 'the running timer follows the new name');
   q.useToken('');
-  assert.equal((await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: b.id })).body.projectKey, 'QNB');
+  const moved = (await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: b.id })).body;
+  assert.equal(moved.projectKey, 'QNB');
+  assert.equal(moved.name, 'QNB-quinn-a');
+  // A new project key renames its tokens, and their timers go with them.
+  assert.equal((await q.req('PATCH', `/api/v1/projects/${b.id}`, { key: 'QNZ' })).status, 200);
+  const rekeyed = (await q.req('GET', '/api/v1/tokens')).body.tokens.find((t: Json) => t.id === made.body.id);
+  assert.equal(rekeyed.name, 'QNZ-quinn-a');
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM time_entries WHERE actor = 'QNZ-quinn-a'").get()?.n, 1);
+  assert.equal((await q.req('PATCH', `/api/v1/projects/${b.id}`, { key: 'QNB' })).status, 200);
   assert.equal((await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: alicesProject.id })).status, 404);
   const alicesToken = (await call('GET', '/api/v1/tokens')).body.tokens[0];
   assert.equal((await q.req('PATCH', `/api/v1/tokens/${alicesToken.id}`, { projectId: null })).status, 404);
 
   // Deleting the project deletes the tokens limited to it.
   assert.equal((await q.req('DELETE', `/api/v1/projects/${b.id}?confirm=QNB`)).status, 200);
-  assert.equal((await q.req('GET', '/api/v1/tokens')).body.tokens.some((t: Json) => t.name === 'quinn-a'), false);
+  assert.equal((await q.req('GET', '/api/v1/tokens')).body.tokens.some((t: Json) => t.id === made.body.id), false);
 });

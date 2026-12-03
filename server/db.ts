@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_TYPE_COLORS, DEFAULT_TYPES, STATUSES } from './lib/constants.ts';
+import { prefixProjectTokens } from './lib/tokenNames.ts';
 
 export type DB = DatabaseSync;
 
@@ -259,6 +260,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE api_tokens ADD COLUMN project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE;
   `,
+  // v10: a token limited to a project is named after it, KEY-name, so each project can have its own "claude".
+  // Renaming happens in prefixProjectTokens (DATA_STEPS), which also renames the tokens' time entries.
+  `
+  SELECT 1;
+  `,
 ];
 
 /** Gives the data from before projects existed to the first user, as a project with the key "T". */
@@ -286,6 +292,7 @@ const DATA_STEPS: Record<number, (db: DB) => void> = {
   0: (db) => seed(db),
   1: (db) => seedV2(db),
   4: migrateV5,
+  9: prefixProjectTokens,
 };
 
 function seedV2(db: DB): void {
