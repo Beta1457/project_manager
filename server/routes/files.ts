@@ -74,10 +74,11 @@ const MAX_INLINE_TOTAL = 25 * 1024 * 1024;
  * Uploaded HTML/SVG is previewed in a sandbox. The CSP `sandbox` directive (without allow-same-origin) gives
  * the document its own opaque origin, even when opened directly in a tab. Its scripts can run, but they can't
  * read this app's cookies, call its API as the user, submit forms, or navigate the app's window. That
- * boundary is what keeps previews safe; the resource inlining below is only a convenience.
+ * boundary is what keeps previews safe; the resource inlining below is only a convenience. Links may open new
+ * tabs, but those stay sandboxed too (no allow-popups-to-escape-sandbox), so a page can't hand anything out.
  */
 const SANDBOX_CSP = [
-  'sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox',
+  'sandbox allow-scripts allow-popups',
   "default-src 'none'",
   "img-src data: blob: https:",
   "style-src 'unsafe-inline' data: https:",

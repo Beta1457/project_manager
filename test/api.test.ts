@@ -1994,7 +1994,7 @@ test('HTML preview: sandboxed, inlines files from its own folder, still needs a 
   assert.equal(r.statusCode, 200, r.body);
   assert.equal(r.headers['content-type'], 'text/html; charset=utf-8');
   const csp = String(r.headers['content-security-policy']);
-  assert.match(csp, /^sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox;/);
+  assert.match(csp, /^sandbox allow-scripts allow-popups;/);
   assert.ok(!csp.includes('allow-same-origin') && !csp.includes('allow-top-navigation') && !csp.includes('allow-forms'));
   assert.match(csp, /connect-src 'none'/);
   assert.equal(r.headers['x-frame-options'], 'SAMEORIGIN');

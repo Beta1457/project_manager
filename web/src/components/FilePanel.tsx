@@ -235,7 +235,7 @@ function FileView({ file }: { file: FileItem }) {
             src={renderUrl + hash}
             title={`Preview of ${file.name}`}
             // No allow-same-origin: the page runs isolated from the app (the server's CSP enforces the same).
-            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
+            sandbox="allow-scripts allow-popups"
           />
         )}
         {isSvg && !editing && view === 'preview' && (
