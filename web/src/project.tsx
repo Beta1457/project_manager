@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useLayoutEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api, setCurrentProject, V1 } from './api';
@@ -41,8 +41,11 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const [chosen, setChosen] = useState<number | null>(readStored);
   const navigate = useNavigate();
   const project = projects?.find((p) => p.id === chosen) ?? projects?.[0] ?? null;
-  // Set while rendering (it's idempotent) so the first requests of the pages below already carry it.
-  setCurrentProject(project?.id ?? null);
+  // Requests that don't name a project (writes, a task opened by key) send this one. Set in a layout effect:
+  // that keeps render pure and still runs before the pages' first requests (React Query starts fetching in
+  // ordinary effects, which run after layout effects) and before anything can be clicked.
+  const projectId = project?.id ?? null;
+  useLayoutEffect(() => setCurrentProject(projectId), [projectId]);
 
   const switchTo = useCallback(
     (id: number, opts: { task?: number | string } = {}) => {
