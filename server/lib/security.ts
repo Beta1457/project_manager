@@ -9,12 +9,24 @@ export function hashPassword(password: string): string {
   return `scrypt$${salt.toString('base64')}$${key.toString('base64')}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const [alg, saltB64, keyB64] = stored.split('$');
+const scrypt = (password: string, salt: Buffer, len: number) =>
+  new Promise<Buffer>((resolve, reject) =>
+    crypto.scrypt(password, salt, len, SCRYPT_PARAMS, (err, key) => (err ? reject(err) : resolve(key))),
+  );
+
+/** A hash no password matches, checked when there is no such user so that answers take as long either way. */
+const DUMMY_HASH = `scrypt$${crypto.randomBytes(16).toString('base64')}$${crypto.randomBytes(KEY_LEN).toString('base64')}`;
+
+/**
+ * Checks a password without blocking the server while scrypt runs. With no stored hash (an unknown user) it
+ * still does the work, then says no, so a wrong username can't be told from a wrong password by timing.
+ */
+export async function verifyPassword(password: string, stored: string | undefined): Promise<boolean> {
+  const [alg, saltB64, keyB64] = (stored ?? DUMMY_HASH).split('$');
   if (alg !== 'scrypt' || !saltB64 || !keyB64) return false;
   const expected = Buffer.from(keyB64, 'base64');
-  const actual = crypto.scryptSync(password, Buffer.from(saltB64, 'base64'), expected.length, SCRYPT_PARAMS);
-  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+  const actual = await scrypt(password, Buffer.from(saltB64, 'base64'), expected.length);
+  return stored !== undefined && actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
 
 export const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');

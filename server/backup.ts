@@ -20,6 +20,13 @@ export interface BackupOptions {
 
 const stamp = (d = new Date()) => d.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
+/** Backups made on request ("Back up now", `pm backup`) are kept apart, so they can never push out the scheduled history. */
+export type BackupKind = 'scheduled' | 'manual';
+const PREFIX: Record<BackupKind, string> = { scheduled: 'pm-', manual: 'pm-manual-' };
+/** How many on-request backups are kept (the scheduled ones keep `keep`). */
+export const MANUAL_KEEP = 10;
+const kindOf = (name: string): BackupKind => (name.startsWith(PREFIX.manual) ? 'manual' : 'scheduled');
+
 /**
  * Periodic backups: a consistent SQLite snapshot (VACUUM INTO) plus an
  * incremental mirror of uploaded files. Skips a cycle if nothing changed.
@@ -31,6 +38,8 @@ export class BackupService {
   private db: DB;
   private bus: ChangeBus;
   private opts: BackupOptions;
+  /** Backups run one at a time: two at once would write the same files mirror. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(db: DB, bus: ChangeBus, opts: BackupOptions) {
     this.db = db;
@@ -44,7 +53,7 @@ export class BackupService {
     const intervalMs = this.opts.intervalHours * 60 * 60 * 1000;
     if (intervalMs <= 0) return;
     // Back up at startup if the newest backup is older than one interval.
-    const newest = this.list()[0];
+    const newest = this.list().find((b) => kindOf(b.name) === 'scheduled');
     if (!newest || Date.now() - Date.parse(newest.createdAt) > intervalMs) void this.safeRun('startup');
     else this.lastRevision = this.bus.revision;
     this.timer = setInterval(() => {
@@ -67,13 +76,21 @@ export class BackupService {
     }
   }
 
-  async run(): Promise<BackupInfo> {
+  /** Backs up now. Calls wait their turn, so only one backup runs at a time. */
+  run(kind: BackupKind = 'scheduled'): Promise<BackupInfo> {
+    const next = this.queue.then(() => this.runNow(kind));
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
+  private async runNow(kind: BackupKind): Promise<BackupInfo> {
     await fsp.mkdir(this.dir, { recursive: true });
     const revision = this.bus.revision;
-    let name = `pm-${stamp()}.db`;
+    const prefix = PREFIX[kind];
+    let name = `${prefix}${stamp()}.db`;
     let target = path.join(this.dir, name);
     for (let i = 1; fs.existsSync(target); i++) {
-      name = `pm-${stamp()}-${i}.db`;
+      name = `${prefix}${stamp()}-${i}.db`;
       target = path.join(this.dir, name);
     }
     this.db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
@@ -111,10 +128,14 @@ export class BackupService {
     }
   }
 
+  /** Keeps the newest `keep` scheduled and MANUAL_KEEP on-request backups; each kind is pruned on its own. */
   private async prune(): Promise<void> {
     const all = this.list();
-    for (const b of all.slice(Math.max(1, this.opts.keep))) {
-      await fsp.rm(path.join(this.dir, b.name), { force: true });
+    for (const kind of ['scheduled', 'manual'] as const) {
+      const keep = Math.max(1, kind === 'manual' ? MANUAL_KEEP : this.opts.keep);
+      for (const b of all.filter((x) => kindOf(x.name) === kind).slice(keep)) {
+        await fsp.rm(path.join(this.dir, b.name), { force: true });
+      }
     }
   }
 

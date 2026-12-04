@@ -940,9 +940,9 @@ const taskBodyProps = {
   epochId: nullableId,
   folderId: nullableId,
   estimateMinutes: nullableInt,
-  estimate: { type: ['string', 'number', 'null'] },
-  categories: { type: 'array', items: { type: ['string', 'integer'] } },
-  checklist: { type: 'array', items: { type: 'string' } },
+  estimate: { type: ['string', 'number', 'null'], maxLength: 40 },
+  categories: { type: 'array', maxItems: 50, items: { type: ['string', 'integer'], maxLength: 100 } },
+  checklist: { type: 'array', maxItems: 500, items: { type: 'string', maxLength: 1000 } },
   note: { type: 'string', maxLength: 20000 },
   parent: { type: ['string', 'integer', 'null'], maxLength: 40 },
 };
@@ -1165,7 +1165,7 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
 
   app.post<{ Params: { id: string }; Body: { note?: string } }>(
     '/api/v1/tasks/:id/advance',
-    { schema: { body: { type: ['object', 'null'], properties: { note: { type: 'string' } } } } },
+    { schema: { body: { type: ['object', 'null'], properties: { note: { type: 'string', maxLength: 20000 } } } } },
     async (req) => {
       const { actor } = requireAuth(req);
       const { id, project } = access.task(req, req.params.id);
@@ -1184,7 +1184,7 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
     '/api/v1/tasks/:id/status',
     {
       schema: {
-        body: { type: 'object', required: ['status'], properties: { status: { type: 'string' }, note: { type: 'string' } } },
+        body: { type: 'object', required: ['status'], properties: { status: { type: 'string' }, note: { type: 'string', maxLength: 20000 } } },
       },
     },
     async (req) => {

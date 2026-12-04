@@ -7,6 +7,7 @@ import { randomToken, sha256 } from '../lib/security.ts';
 import { nameForProject, nameTaken, renameToken, withProjectKey } from '../lib/tokenNames.ts';
 import { nonEmpty, parseId } from '../lib/util.ts';
 import { deleteProject } from './projects.ts';
+import { stopTimerOutside } from './time.ts';
 import { tx } from '../db.ts';
 
 export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -121,10 +122,17 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
         .prepare('SELECT t.name, p.key FROM api_tokens t LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ? AND t.user_id = ?')
         .get(id, auth.userId) as { name: string; key: string | null } | undefined;
       if (!current) throw notFound(`Token ${id}`);
-      tx(db, () => {
+      const stoppedIn = tx(db, () => {
+        // A timer it has running in another project would be out of its reach once it is limited, so it stops now.
+        const stopped = project ? stopTimerOutside(db, current.name, project.id) : null;
         renameToken(db, id, current.name, nameForProject(current.name, current.key, project?.key ?? null));
         db.prepare('UPDATE api_tokens SET project_id = ? WHERE id = ?').run(project?.id ?? null, id);
+        return stopped;
       });
+      if (stoppedIn !== null) {
+        bus.emit({ kind: 'time', actor: auth.actor, projectId: stoppedIn });
+        bus.emit({ kind: 'tasks', actor: auth.actor, projectId: stoppedIn });
+      }
       bus.markDirty();
       return db.prepare(`${tokenDto.sourceSQL} AND t.id = ?`).get(auth.userId, id);
     },
@@ -205,10 +213,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/api/v1/backups', async (req, reply) => {
     const auth = requireAuth(req);
-    // Old backups are pruned to a fixed count, so non-admins can't flush the history by asking repeatedly.
+    // On-request backups are pruned apart from the scheduled ones, so asking repeatedly can't push out the
+    // scheduled history. Non-admins also get at most one new backup a minute (the latest one is returned instead).
     const newest = backups.list()[0];
     if (!auth.isAdmin && newest && Date.now() - Date.parse(newest.createdAt) < 60_000) return newest;
-    const info = await backups.run();
+    const info = await backups.run('manual');
     reply.code(201);
     return info;
   });

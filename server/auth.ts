@@ -214,7 +214,8 @@ export function registerAuth(app: FastifyInstance, db: DB, bus: ChangeBus): void
       const user = db.prepare('SELECT id, username, password_hash FROM users WHERE username = ?').get(username) as
         | { id: number; username: string; password_hash: string }
         | undefined;
-      if (!user || !verifyPassword(password, user.password_hash)) {
+      // An unknown username still runs the hash check, so the reply time doesn't say whether the user exists.
+      if (!(await verifyPassword(password, user?.password_hash)) || !user) {
         throttle.fail(req.ip);
         throw new HttpError(401, 'Invalid username or password');
       }
@@ -263,14 +264,21 @@ export function registerAuth(app: FastifyInstance, db: DB, bus: ChangeBus): void
         body: {
           type: 'object',
           required: ['currentPassword', 'newPassword'],
-          properties: { currentPassword: { type: 'string' }, newPassword: { type: 'string' } },
+          properties: { currentPassword: { type: 'string', maxLength: 200 }, newPassword: { type: 'string', maxLength: 200 } },
         },
       },
     },
     async (req, reply) => {
       const auth = requireSession(req);
+      // Same limit as logins, per account: a session left open somewhere can't be used to guess the password.
+      const key = `password:${auth.userId}`;
+      throttle.check(key);
       const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(auth.userId) as { password_hash: string };
-      if (!verifyPassword(req.body.currentPassword, row.password_hash)) throw badRequest('Current password is incorrect');
+      if (!(await verifyPassword(req.body.currentPassword, row.password_hash))) {
+        throttle.fail(key);
+        throw badRequest('Current password is incorrect');
+      }
+      throttle.succeed(key);
       setPassword(db, auth.userId, req.body.newPassword);
       bus.markDirty();
       clearSessionCookie(reply);

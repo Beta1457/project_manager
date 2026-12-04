@@ -2345,6 +2345,10 @@ test('API tokens can be limited to one project', async () => {
   const moved = (await q.req('PATCH', `/api/v1/tokens/${made.body.id}`, { projectId: b.id })).body;
   assert.equal(moved.projectKey, 'QNB');
   assert.equal(moved.name, 'QNB-quinn-a');
+  // Its timer in A would be out of its reach now, so limiting it stopped that timer.
+  const stoppedA = ctx.db.prepare("SELECT ended_at, note FROM time_entries WHERE actor = 'QNB-quinn-a'").get() as Json;
+  assert.ok(stoppedA.ended_at, 'the timer in the other project was stopped');
+  assert.match(stoppedA.note, /limited to another project/);
   // A new project key renames its tokens, and their timers go with them.
   assert.equal((await q.req('PATCH', `/api/v1/projects/${b.id}`, { key: 'QNZ' })).status, 200);
   const rekeyed = (await q.req('GET', '/api/v1/tokens')).body.tokens.find((t: Json) => t.id === made.body.id);
@@ -2397,4 +2401,55 @@ test('epochs can be placed before or after another epoch', async () => {
   // Someone else's epoch can't be a reference point.
   const alices = (await call('GET', '/api/v1/epochs')).body.epochs[0];
   if (alices) assert.equal((await e.req('POST', '/api/v1/epochs', { name: 'X', afterId: alices.id })).status, 404);
+});
+
+test('hardening: on-request backups keep their own history, timers stay in a token’s project, password checks are limited', async () => {
+  // On-request backups are pruned apart from the scheduled ones, and run one at a time.
+  for (let i = 0; i < 3; i++) await ctx.backups.run();
+  const before = ctx.backups.list().filter((b) => !b.name.startsWith('pm-manual-')).map((b) => b.name);
+  await Promise.all(Array.from({ length: 12 }, () => ctx.backups.run('manual')));
+  const after = ctx.backups.list();
+  assert.deepEqual(after.filter((b) => !b.name.startsWith('pm-manual-')).map((b) => b.name), before, 'scheduled backups are untouched');
+  assert.equal(after.filter((b) => b.name.startsWith('pm-manual-')).length, 10, 'the newest 10 on-request backups are kept');
+
+  // A project-limited token neither sees nor stops a timer of its own that runs in another project
+  // (one left from before limiting a token stopped it).
+  createUser(ctx.db, 'robin', 'robin-password-1');
+  const r = await loginAs('robin', 'robin-password-1');
+  const ra = (await r.req('POST', '/api/v1/projects', { key: 'RBA', name: 'Robin A' })).body;
+  const rb = (await r.req('POST', '/api/v1/projects', { key: 'RBB', name: 'Robin B' })).body;
+  const taskA = (await r.req('POST', '/api/v1/tasks', { title: 'In A' }, { 'x-pm-project': 'RBA' })).body;
+  const tok = (await r.req('POST', '/api/v1/tokens', { name: 'agent', projectId: rb.id })).body;
+  ctx.db.prepare("INSERT INTO time_entries (task_id, actor, started_at) VALUES (?, ?, '2026-01-01T00:00:00.000Z')").run(taskA.id, tok.name);
+  r.useToken(tok.token);
+  assert.equal((await r.req('GET', '/api/v1/time/running')).body.entry, null, 'not shown');
+  assert.equal((await r.req('POST', '/api/v1/time/stop', {})).status, 404, 'not stopped');
+  const stillRunning = ctx.db.prepare('SELECT ended_at FROM time_entries WHERE actor = ?').get(tok.name) as Json;
+  assert.equal(stillRunning.ended_at, null, 'and nothing changed in the other project');
+  const taskB = (await r.req('POST', '/api/v1/tasks', { title: 'In B' })).body;
+  assert.equal((await r.req('POST', '/api/v1/time/start', { taskId: taskB.id })).status, 201);
+  const running = (await r.req('GET', '/api/v1/time/running')).body.entry;
+  assert.equal(running.taskKey, taskB.key);
+  assert.equal((await r.req('POST', '/api/v1/time/stop', { note: 'done' })).body.note, 'done');
+  r.useToken('');
+  assert.ok(ra.id);
+
+  // Task fields have size limits.
+  const many = Array.from({ length: 501 }, (_, i) => `step ${i}`);
+  assert.equal((await r.req('POST', '/api/v1/tasks', { title: 'Too long', checklist: many }, { 'x-pm-project': 'RBA' })).status, 400);
+  assert.equal((await r.req('POST', '/api/v1/tasks', { title: 'Bad estimate', estimate: 'x'.repeat(41) }, { 'x-pm-project': 'RBA' })).status, 400);
+
+  // Changing the password: long input is refused, and guesses at the current password are limited per account.
+  assert.equal((await r.req('POST', '/api/auth/password', { currentPassword: 'x'.repeat(201), newPassword: 'robin-password-2' })).status, 400);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await r.req('POST', '/api/auth/password', { currentPassword: `wrong-${i}`, newPassword: 'robin-password-2' })).status, 400);
+  }
+  const limited = await r.req('POST', '/api/auth/password', { currentPassword: 'robin-password-1', newPassword: 'robin-password-2' });
+  assert.equal(limited.status, 429, 'even the right password waits once the limit is hit');
+
+  // An unknown username and a wrong password get the same answer.
+  const unknown = await call('POST', '/api/auth/login', { username: 'nobody-here', password: 'whatever-1' }, 'none');
+  const wrong = await call('POST', '/api/auth/login', { username: 'robin', password: 'whatever-1' }, 'none');
+  assert.equal(unknown.status, 401);
+  assert.deepEqual(unknown.body, wrong.body);
 });

@@ -30,7 +30,7 @@ A self-hosted project tracker that runs on your own computer or home server. You
 - **Colour coding**: each Kanban column, task type, category, epoch and project has its own colour, editable in Settings.
 - **Live sync**: every change is saved immediately and shows up on every open device.
 - **Agents keep working when the server can't be reached**: the agent's `pm` tool tries the server's other addresses in turn (home first, then a VPN, say). When none answers, it saves changes to tasks and time tracking on the computer and sends them once the server is back.
-- **Backups**: a snapshot every 4 hours (skipped if nothing changed), keeping 7 days.
+- **Backups**: a snapshot every 4 hours (skipped if nothing changed), keeping 7 days. Backups made on request (Back up now, `pm backup`) are kept apart (the newest 10), so they never push out the scheduled ones.
 
 ## Screenshots
 
@@ -234,7 +234,7 @@ Then run `launchctl load ~/Library/LaunchAgents/local.project-manager.plist`. It
 |---|---|
 | Add an account / reset a password | Settings → Users (admins), or on the server: `npm run user -- add <name> [--admin]` · `npm run user -- passwd <name>` · `npm run user -- list` |
 | Back up now | Settings → Backups (admins), or `npm run backup` on the server |
-| Restore a backup | Stop the server. Copy `data/backups/pm-YYYYMMDD-HHMMSS.db` over `data/pm.db` and delete `data/pm.db-wal` and `data/pm.db-shm` if present. Copy any missing files from `data/backups/files/` to `data/files/`. Start the server. |
+| Restore a backup | Stop the server. Copy `data/backups/pm-YYYYMMDD-HHMMSS.db` (or a `pm-manual-…` one made on request) over `data/pm.db` and delete `data/pm.db-wal` and `data/pm.db-shm` if present. Copy any missing files from `data/backups/files/` to `data/files/`. Start the server. |
 | Update to a new version | Stop the server, run `git pull` and `npm run setup -- --yes` (keeps your settings), then start the server again |
 | Start / stop the server | Windows (Administrator): `Start-Service ProjectManager` · `Stop-Service ProjectManager` · `Restart-Service ProjectManager`. Linux: `sudo systemctl start\|stop\|restart project-manager`. macOS: `launchctl load` / `launchctl unload` with the plist path. |
 | Change the port or network access | `npm run setup` again, then restart. On Windows, re-run `install-service.ps1` and `open-firewall.ps1`. |

@@ -130,7 +130,7 @@ Each user (web) and each API token has at most one running timer across all thei
 Durations accept minutes (`90`) or units: `45m`, `45 min`, `1.5h`, `1h30m`, `2h 15m`, `2 hours`, `1hr`. Dates are ISO; a bare date (`2026-11-11`) means that day in the server's time zone — entries land at local noon, and `from`/`to` cover whole days (`to` is inclusive).
 
 - `GET /api/v1/time?taskId=&epochId=&actor=&from=&to=` → `{entries[], totalMinutes}` for the current project (`epochId` includes the epoch's tasks)
-- `GET /api/v1/time/running` → `{entry | null}` for the caller, in whichever project it runs
+- `GET /api/v1/time/running` → `{entry | null}` for the caller, in whichever project it runs (for a token limited to one project, only a timer in that project)
 - `POST /api/v1/time/start {taskId | epochId, note?}`
 - `POST /api/v1/time/stop {note?}`
 - `POST /api/v1/time {taskId | epochId, duration: "1h30m" | minutes: 90, note?, date?}` — manual entry
@@ -159,9 +159,9 @@ Endpoints:
 
 The first account created on a server is an admin. Admins manage accounts and see the backup list; they still can't see other people's projects.
 
-- Tokens (web session only; everyone manages their own): `GET /api/v1/tokens` (each with `projectId`, `projectKey`, `projectName`) · `POST /api/v1/tokens {name, projectId?}` (the plain token is returned once and only its hash is stored; 409 if the name is taken by a token or user; `projectId` limits it to one of your projects and names it after the project: `{name: "claude"}` in project APP becomes `APP-claude`, so names only need to be unique within a project; null or left out: all of your projects) · `PATCH /api/v1/tokens/:id {projectId}` (limit a token to a project, or null to lift the limit; the key prefix on its name follows, and so do its time entries) · `DELETE /api/v1/tokens/:id`. Changing a project's key renames its tokens (APP-claude → NEW-claude). Deleting a project deletes the tokens limited to it.
+- Tokens (web session only; everyone manages their own): `GET /api/v1/tokens` (each with `projectId`, `projectKey`, `projectName`) · `POST /api/v1/tokens {name, projectId?}` (the plain token is returned once and only its hash is stored; 409 if the name is taken by a token or user; `projectId` limits it to one of your projects and names it after the project: `{name: "claude"}` in project APP becomes `APP-claude`, so names only need to be unique within a project; null or left out: all of your projects) · `PATCH /api/v1/tokens/:id {projectId}` (limit a token to a project, or null to lift the limit; the key prefix on its name follows, and so do its time entries; a timer it has running in another project is stopped) · `DELETE /api/v1/tokens/:id`. Changing a project's key renames its tokens (APP-claude → NEW-claude). Deleting a project deletes the tokens limited to it.
 - Accounts (web session, admins only): `GET /api/v1/users` → `{users[{id, username, isAdmin, createdAt, projectCount}]}` · `POST /api/v1/users {username, password, admin?}` · `DELETE /api/v1/users/:id[?deleteProjects=true]` (409 while the account owns projects, unless `deleteProjects=true`, which deletes them too; you can't delete yourself)
-- Backups: `GET /api/v1/backups` (web session, admins only: a backup holds every account's projects) · `POST /api/v1/backups` (back up now; anyone, tokens included; for non-admins at most one new backup a minute, otherwise the latest is returned)
+- Backups: `GET /api/v1/backups` (web session, admins only: a backup holds every account's projects) · `POST /api/v1/backups` (back up now; anyone, tokens included; for non-admins at most one new backup a minute, otherwise the latest is returned. These are kept apart from the scheduled backups, the newest 10, so they never push the scheduled ones out)
 
 ## Coding agent integration files
 

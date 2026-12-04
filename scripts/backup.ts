@@ -20,6 +20,6 @@ const service = new BackupService(db, new ChangeBus(), {
   intervalHours: config.backupIntervalHours,
   keep: config.backupKeep,
 });
-const info = await service.run();
+const info = await service.run('manual');
 db.close();
 console.log(`Backup written: ${path.join(service.dir, info.name)} (${Math.round(info.size / 1024)} KB)`);

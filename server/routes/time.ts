@@ -62,10 +62,11 @@ function getEntry(db: DB, id: number) {
   return entryDto(row);
 }
 
-function runningFor(db: DB, actor: string) {
-  const row = db.prepare(`${ENTRY_SELECT} WHERE te.actor = ? AND te.ended_at IS NULL AND te.minutes IS NULL`).get(actor) as
-    | EntryRow
-    | undefined;
+/** The actor's running timer; with projectId (a token limited to one project), only if it is in that project. */
+function runningFor(db: DB, actor: string, projectId: number | null = null) {
+  const where = `te.actor = ? AND te.ended_at IS NULL AND te.minutes IS NULL${projectId === null ? '' : ' AND p.id = ?'}`;
+  const params = projectId === null ? [actor] : [actor, projectId];
+  const row = db.prepare(`${ENTRY_SELECT} WHERE ${where}`).get(...params) as EntryRow | undefined;
   return row ? entryDto(row) : null;
 }
 
@@ -109,10 +110,15 @@ function parseWhen(v: string | undefined | null, mode: 'entry' | 'from' | 'to' =
 
 const fmt = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}` : `${m}m`);
 
-/** Stops the actor's running timer (if any). Returns the stopped entry id. */
-function stopRunning(db: DB, actor: string, note?: string): number | null {
-  const run = runningFor(db, actor);
+/** Stops the actor's running timer (if any, and in projectId if given). Returns the stopped entry id. */
+function stopRunning(db: DB, actor: string, note?: string, projectId: number | null = null): number | null {
+  const run = runningFor(db, actor, projectId);
   if (!run) return null;
+  return stopEntry(db, run, note);
+}
+
+function stopEntry(db: DB, run: NonNullable<ReturnType<typeof runningFor>>, note?: string): number {
+  const actor = run.actor;
   const minutes = Math.max(1, Math.round((Date.now() - Date.parse(run.startedAt)) / 60000));
   db.prepare('UPDATE time_entries SET ended_at = ?, minutes = ?, note = CASE WHEN ? != \'\' THEN ? ELSE note END WHERE id = ?').run(
     nowIso(),
@@ -123,6 +129,17 @@ function stopRunning(db: DB, actor: string, note?: string): number | null {
   );
   if (run.taskId) logActivity(db, run.taskId, actor, 'time', `Logged ${fmt(minutes)} (timer)${note ? `: ${note}` : ''}`);
   return run.id;
+}
+
+/**
+ * Before a token is limited to one project: stops its running timer if that timer is in another project,
+ * which the token could no longer see or stop. Returns that project's id, or null. Call inside the transaction.
+ */
+export function stopTimerOutside(db: DB, actor: string, projectId: number): number | null {
+  const run = runningFor(db, actor);
+  if (!run || run.projectId === projectId) return null;
+  stopEntry(db, run, 'Stopped: the token was limited to another project');
+  return run.projectId;
 }
 
 const targetProps = {
@@ -185,7 +202,10 @@ export function registerTimeRoutes(app: FastifyInstance, ctx: AppContext): void 
     return { entries, totalMinutes: entries.reduce((a, e) => a + e.minutes, 0) };
   });
 
-  app.get('/api/v1/time/running', async (req) => ({ entry: runningFor(db, requireAuth(req).actor) }));
+  app.get('/api/v1/time/running', async (req) => {
+    const { actor, projectId } = requireAuth(req);
+    return { entry: runningFor(db, actor, projectId) };
+  });
 
   /** Manual entry: { taskId | epochId, duration: "1h30m" | minutes: 90, note?, date? } */
   app.post<{ Body: TargetBody & { minutes?: number; duration?: string | number; note?: string; date?: string } }>(
@@ -232,6 +252,8 @@ export function registerTimeRoutes(app: FastifyInstance, ctx: AppContext): void 
       const { actor } = requireAuth(req);
       const { taskId, epochId } = resolveTarget(access, req, req.body);
       const { id, stopped } = tx(db, () => {
+        // One timer per actor. A project-limited token's own timer is always in its project (limiting a token
+        // stops one running elsewhere), so this only ever reaches outside it for a timer from before that rule.
         const stopped = stopRunning(db, actor);
         const res = db
           .prepare('INSERT INTO time_entries (task_id, epoch_id, actor, started_at, note) VALUES (?, ?, ?, ?, ?)')
@@ -255,13 +277,15 @@ export function registerTimeRoutes(app: FastifyInstance, ctx: AppContext): void 
     '/api/v1/time/stop',
     { schema: { body: { type: ['object', 'null'], properties: { note: { type: 'string', maxLength: 5000 } } } } },
     async (req) => {
-      const { actor } = requireAuth(req);
-      const id = tx(db, () => stopRunning(db, actor, req.body?.note));
+      const { actor, projectId } = requireAuth(req);
+      const run = runningFor(db, actor, projectId);
+      if (!run) throw notFound('Running timer');
+      // Checked before anything changes; also tags the change events with that project.
+      access.project(req, run.projectId);
+      const id = tx(db, () => stopRunning(db, actor, req.body?.note, run.projectId));
       if (id === null) throw notFound('Running timer');
-      const entry = getEntry(db, id);
-      access.project(req, entry.projectId); // tags the change events with that project
       changed(actor);
-      return entry;
+      return getEntry(db, id);
     },
   );
 

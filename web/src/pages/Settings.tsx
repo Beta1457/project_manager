@@ -421,7 +421,7 @@ function AllProjectTokens() {
     if (!p) return;
     const ok = await askConfirm({
       title: `Limit "${t.name}" to ${p.name}?`,
-      body: `It will only work in ${p.name} (${p.key}), and be renamed ${p.key}-${t.name} (activity it already logged keeps the old name). A repo that uses it for another project will get “not found” until it has a token for that project.`,
+      body: `It will only work in ${p.name} (${p.key}), and be renamed ${p.key}-${t.name} (activity it already logged keeps the old name). A timer it has running in another project is stopped. A repo that uses it for another project will get “not found” until it has a token for that project.`,
       confirmLabel: 'Limit token',
       danger: false,
     });
@@ -516,7 +516,9 @@ function BackupsCard() {
         ) : (
           <>Automatic snapshots are turned off (<code>PM_BACKUP_HOURS</code> is 0), so only Back up now makes one; </>
         )}
-        the newest {data?.keep ?? 42} are kept in <code>{data?.directory}</code>.
+        the newest {data?.keep ?? 42} are kept in <code>{data?.directory}</code>. Backups made on request (Back up now, an
+        agent’s <code>pm backup</code>) are named <code>pm-manual-…</code> and kept apart, the newest 10, so they never push the
+        scheduled ones out.
       </p>
       <div>
         <button className="btn" onClick={async () => {
