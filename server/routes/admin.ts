@@ -32,6 +32,9 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
+      // hijack() skips the hooks that add these to every other reply.
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'same-origin',
     });
     res.write('retry: 3000\n\n');
     const unsubscribe = bus.subscribe((e) => {

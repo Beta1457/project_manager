@@ -387,12 +387,13 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
     return html.replace(RESOURCE_RE, (whole, prefix: string, dq: string | undefined, sq: string | undefined) => {
       const target = resolveResource(toText((dq ?? sq ?? '').trim()), page);
       if (!target || target.id === page.id) return whole;
+      // Every embed counts against the budget, repeats of one file included: each repeat is another copy in the page.
+      if (target.size > MAX_INLINE_ONE || target.size > budget) return whole;
       let uri = cache.get(target.id);
       if (uri === undefined) {
         uri = null;
         const file = path.join(filesDir, target.stored_name);
-        if (target.size <= MAX_INLINE_ONE && target.size <= budget && fs.existsSync(file)) {
-          budget -= target.size;
+        if (fs.existsSync(file)) {
           const ext = path.extname(target.name).toLowerCase();
           const mime = RESOURCE_MIME[ext] ?? effectiveMime(target.name, target.mime);
           uri = `data:${mime};base64,${fs.readFileSync(file).toString('base64')}`;
@@ -400,6 +401,7 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
         cache.set(target.id, uri);
       }
       if (!uri) return whole;
+      budget -= target.size;
       const q = dq !== undefined ? '"' : "'";
       return `${prefix}${q}${uri}${q}`;
     });
@@ -424,7 +426,9 @@ export function registerFileRoutes(app: FastifyInstance, ctx: AppContext): void 
       return `${prefix}${q}/api/v1/files/${target.id}/render${hash}${q} data-pm-file="${target.id}"`;
     });
     if (!linked) return out;
-    const bodyEnd = out.search(/<\/body\s*>(?![\s\S]*<\/body\s*>)/i);
+    // The last </body>, found in one pass (a lookahead for "no later </body>" rescans the rest at every match).
+    let bodyEnd = -1;
+    for (const m of out.matchAll(/<\/body\s*>/gi)) bodyEnd = m.index;
     return bodyEnd >= 0 ? out.slice(0, bodyEnd) + PAGE_NAV_SCRIPT + out.slice(bodyEnd) : out + PAGE_NAV_SCRIPT;
   };
 

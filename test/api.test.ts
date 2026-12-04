@@ -2452,4 +2452,15 @@ test('hardening: on-request backups keep their own history, timers stay in a tok
   const wrong = await call('POST', '/api/auth/login', { username: 'robin', password: 'whatever-1' }, 'none');
   assert.equal(unknown.status, 401);
   assert.deepEqual(unknown.body, wrong.body);
+
+  // A page's navigation script goes before its last </body>, also when the text mentions </body> earlier.
+  const target = (await call('POST', '/api/v1/docs', { name: 'bodies-target.html', content: '<p>t</p>' })).body;
+  const page = (await call('POST', '/api/v1/docs', {
+    name: 'bodies.html',
+    content: '<body><pre>&lt;/body&gt; </body > in text</pre><a href="bodies-target.html">t</a></BODY></html>',
+  })).body;
+  assert.ok(target.id);
+  const shown = await app.inject({ method: 'GET', url: `/api/v1/files/${page.id}/render`, headers: { cookie } });
+  assert.match(shown.body, /<\/script><\/BODY><\/html>$/, 'script before the last </body>');
+  assert.ok(shown.body.includes('</body > in text'), 'the earlier one is left alone');
 });
