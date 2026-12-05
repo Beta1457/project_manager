@@ -484,7 +484,7 @@ function SubtasksSection({ task }: { task: TaskDetail }) {
   const [title, setTitle] = useState('');
   // New sub-tasks start in the parent's epoch; pick another for work that belongs elsewhere (VFX, SFX...).
   const [epochId, setEpochId] = useState(task.epochId ? String(task.epochId) : '');
-  const { done, total, all } = task.subtasks;
+  const { complete, total, all } = task.subtasks;
   // A task on the deepest level sub-tasks can go to can't have sub-tasks of its own.
   const level = task.ancestorIds.length;
   const canAdd = meta === undefined || level < meta.maxSubtaskDepth;
@@ -500,7 +500,7 @@ function SubtasksSection({ task }: { task: TaskDetail }) {
     <div>
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <div className="section-title">
-          Sub-tasks {total > 0 && `(${done}/${total} done${all > total ? ` · ${all} at all levels` : ''})`}
+          Sub-tasks {total > 0 && `(${complete}/${total} complete${all > total ? ` · ${all} at all levels` : ''})`}
         </div>
         {mode === 'idle' && canAdd && (
           <div className="row" style={{ gap: 6 }}>
@@ -517,7 +517,7 @@ function SubtasksSection({ task }: { task: TaskDetail }) {
               <span className="key">{c.key}</span> {c.title}
             </a>
             {c.subtasks.total > 0 && (
-              <span className="tiny muted subtask-count" title={`${plural(c.subtasks.total, 'sub-task')} of its own, ${c.subtasks.done} done`}>
+              <span className="tiny muted subtask-count" title={`${plural(c.subtasks.total, 'sub-task')} of its own, ${c.subtasks.complete} complete`}>
                 {plural(c.subtasks.total, 'sub-task')}
               </span>
             )}

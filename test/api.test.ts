@@ -897,7 +897,7 @@ test('sub-tasks: own epochs, progress, filters, nesting in one project, changing
   const vfx = (await call('POST', '/api/v1/epochs', { name: 'VFX' })).body;
   const parent = (await call('POST', '/api/v1/tasks', { title: 'Card Creation', epochId: sprint.id })).body;
   assert.equal(parent.parent, null);
-  assert.deepEqual(parent.subtasks, { done: 0, total: 0, all: 0 });
+  assert.deepEqual(parent.subtasks, { complete: 0, done: 0, total: 0, all: 0 });
   assert.deepEqual([parent.ancestorIds, parent.ancestors, parent.children], [[], [], []]);
 
   // By key with a token, in an epoch of its own; by id; and an existing task moved under it.
@@ -913,11 +913,11 @@ test('sub-tasks: own epochs, progress, filters, nesting in one project, changing
   assert.equal(made.body.parentId, parent.id);
   assert.ok(made.body.activity.some((a: Json) => a.message === `made a sub-task of ${parent.key}`));
 
-  // Progress counts Alpha Complete and later as done; the parent lists its sub-tasks in the order they were made.
+  // "complete" counts sub-tasks past the parent's column, "done" those at Alpha Complete and later; the parent lists its sub-tasks in the order they were made.
   await call('POST', `/api/v1/tasks/${fx.body.id}/status`, { status: 'Alpha Complete' });
   await call('POST', `/api/v1/tasks/${sfx.id}/status`, { status: 'Alpha QA' });
   const detail = (await call('GET', `/api/v1/tasks/${parent.key}`)).body;
-  assert.deepEqual(detail.subtasks, { done: 1, total: 3, all: 3 });
+  assert.deepEqual(detail.subtasks, { complete: 2, done: 1, total: 3, all: 3 });
   assert.deepEqual(detail.children.map((c: Json) => c.key), [fx.body.key, sfx.key, art.key]);
   assert.equal(detail.children[1].statusLabel, 'Alpha QA');
   assert.equal(detail.children[0].description, undefined);
@@ -942,12 +942,12 @@ test('sub-tasks: own epochs, progress, filters, nesting in one project, changing
     { id: parent.id, key: parent.key, title: 'Card Creation' },
     { id: fx.body.id, key: fx.body.key, title: 'Card VFX' },
   ]);
-  assert.deepEqual((await call('GET', `/api/v1/tasks/${parent.id}`)).body.subtasks, { done: 1, total: 3, all: 4 });
+  assert.deepEqual((await call('GET', `/api/v1/tasks/${parent.id}`)).body.subtasks, { complete: 2, done: 1, total: 3, all: 4 });
   const listed = (await call('GET', '/api/v1/tasks')).body.tasks as Json[];
   const inList = (id: number) => listed.find((t) => t.id === id)!;
   assert.deepEqual(inList(deep.body.id).ancestorIds, [parent.id, fx.body.id]);
-  assert.deepEqual(inList(parent.id).subtasks, { done: 1, total: 3, all: 4 });
-  assert.deepEqual(inList(fx.body.id).subtasks, { done: 0, total: 1, all: 1 });
+  assert.deepEqual(inList(parent.id).subtasks, { complete: 2, done: 1, total: 3, all: 4 });
+  assert.deepEqual(inList(fx.body.id).subtasks, { complete: 0, done: 0, total: 1, all: 1 });
 
   // Never itself or one of its own sub-tasks (a loop); unknown parents are 404.
   const loop = await call('PATCH', `/api/v1/tasks/${parent.id}`, { parent: deep.body.key });
@@ -1003,6 +1003,31 @@ test('sub-tasks: own epochs, progress, filters, nesting in one project, changing
   assert.equal((await call('DELETE', `/api/v1/projects/${side.id}?confirm=SIDE`)).status, 200);
 });
 
+test('sub-tasks: "complete" counts sub-tasks past the parent\'s column, and starts again when the parent moves on', async () => {
+  const parent = (await call('POST', '/api/v1/tasks', { title: 'Phase parent' })).body;
+  await call('POST', `/api/v1/tasks/${parent.id}/status`, { status: 'In Progress' });
+  const kids: Json[] = [];
+  for (let i = 1; i <= 10; i++) kids.push((await call('POST', '/api/v1/tasks', { title: `Phase kid ${i}`, parent: parent.key })).body);
+  for (const k of kids.slice(0, 5)) await call('POST', `/api/v1/tasks/${k.id}/status`, { status: 'Alpha QA' });
+  // Sub-tasks in the parent's own column (or behind it) aren't complete yet.
+  await call('POST', `/api/v1/tasks/${kids[5].id}/status`, { status: 'In Progress' });
+  const progress = async () => (await call('GET', `/api/v1/tasks/${parent.key}`)).body.subtasks;
+  assert.deepEqual(await progress(), { complete: 5, done: 0, total: 10, all: 10 });
+  const inList = ((await call('GET', `/api/v1/tasks?parent=none`)).body.tasks as Json[]).find((t) => t.id === parent.id)!;
+  assert.equal(inList.subtasks.complete, 5, 'the list counts the same way');
+
+  // The parent catches up with them: 0/10 until they move on again.
+  await call('POST', `/api/v1/tasks/${parent.id}/status`, { status: 'Alpha QA' });
+  assert.deepEqual(await progress(), { complete: 0, done: 0, total: 10, all: 10 });
+  await call('POST', `/api/v1/tasks/${kids[0].id}/status`, { status: 'Alpha Complete' });
+  assert.equal((await progress()).complete, 1);
+
+  // In the last column there's nowhere further to go, so sub-tasks there with it count as complete.
+  await call('POST', `/api/v1/tasks/${parent.id}/status`, { status: 'Ready to Ship' });
+  for (const k of kids.slice(0, 3)) await call('POST', `/api/v1/tasks/${k.id}/status`, { status: 'Ready to Ship' });
+  assert.deepEqual(await progress(), { complete: 3, done: 3, total: 10, all: 10 });
+});
+
 test('sub-tasks: deleting a parent keeps its sub-tasks unless asked, and leaves notes on what stays', async () => {
   const mk = async (title: string, parent?: string) => (await call('POST', '/api/v1/tasks', { title, parent })).body;
   const boss = await mk('Boss fight');
@@ -1044,7 +1069,7 @@ test('sub-tasks: deleting a parent keeps its sub-tasks unless asked, and leaves 
     assert.equal(now.activity[0].message, `Parent ${step.key} "Quest step" was deleted, so this is now a sub-task of ${quest.key}`);
   }
   const q = (await call('GET', `/api/v1/tasks/${quest.id}`)).body;
-  assert.deepEqual(q.subtasks, { done: 0, total: 2, all: 3 });
+  assert.deepEqual(q.subtasks, { complete: 0, done: 0, total: 2, all: 3 });
   assert.ok(q.activity.some((a: Json) => a.message === `Sub-task ${partA.key} "Step part A" moved here: its parent ${step.key} "Quest step" was deleted`));
   assert.deepEqual((await call('GET', `/api/v1/tasks/${detail.id}`)).body.ancestorIds, [quest.id, partA.id]);
   // With withSubtasks, every level goes.
@@ -1161,7 +1186,7 @@ test('templates: tasks made from one fill in {title}, take overrides, place sub-
   assert.deepEqual(t.categories.map((c: Json) => c.name), ['Combat']);
   assert.deepEqual(t.checklistItems.map((c: Json) => [c.text, c.done]), [['Stats for Fireball', false], ['Playtest', false]]);
   assert.equal(t.epochId, null);
-  assert.deepEqual(t.subtasks, { done: 0, total: 2, all: 2 });
+  assert.deepEqual(t.subtasks, { complete: 0, done: 0, total: 2, all: 2 });
   assert.deepEqual(t.children.map((c: Json) => c.title), ['Art: Fireball', 'SFX: Fireball']);
   assert.equal(t.children[0].epochId, art.id, 'a sub-task goes to the epoch its template names');
   assert.equal(t.children[0].estimateMinutes, 120);
@@ -1294,7 +1319,7 @@ test('bulk: update, move, categories and delete several tasks at once, all or no
   // Sub-tasks of one parent, then top-level again.
   const sub = await bulk({ action: 'update', ids: [a.key, b.key], set: { parent: c.key } });
   assert.deepEqual(sub.body.tasks.map((t: Json) => t.parentId), [c.id, c.id]);
-  assert.deepEqual((await get(c.id)).subtasks, { total: 2, done: 0, all: 2 });
+  assert.deepEqual((await get(c.id)).subtasks, { complete: 2, total: 2, done: 0, all: 2 });
   const top = await bulk({ action: 'update', ids: [a.key, b.key], set: { parent: null } });
   assert.deepEqual(top.body.tasks.map((t: Json) => t.parentId), [null, null]);
 
@@ -1442,18 +1467,18 @@ test('copy: a folder with everything in it, epochs, tasks with their sub-tasks a
   assert.equal(fresh.get('Loose art')!.folderId, newArt.id);
   // Sub-tasks: under the parent's copy, with it if they lived with it, else in their own epoch...
   const c2 = await get(fresh.get('Card')!.id);
-  assert.deepEqual([c2.folderId, c2.subtasks], [newSrc, { total: 2, done: 0, all: 2 }]);
+  assert.deepEqual([c2.folderId, c2.subtasks], [newSrc, { complete: 0, total: 2, done: 0, all: 2 }]);
   const ct2 = await get(fresh.get('Card text')!.id);
   assert.deepEqual([ct2.parentId, ct2.folderId], [c2.id, newSrc]);
   assert.equal(ct2.activity[0].message, `Created in Open as a copy of ${cardText.key} as a sub-task of ${c2.key}`);
   const cv2 = await get(fresh.get('Card VFX')!.id);
   assert.deepEqual([cv2.parentId, cv2.epochId], [c2.id, vfx.id]);
-  assert.deepEqual((await get(card.id)).subtasks, { total: 2, done: 0, all: 2 });
+  assert.deepEqual((await get(card.id)).subtasks, { complete: 0, total: 2, done: 0, all: 2 });
   // ...and one copied without its parent keeps that parent, which hears about it.
   const o2 = await get(fresh.get('Orphan')!.id);
   assert.deepEqual([o2.parentId, o2.folderId], [outer.id, newArt.id]);
   const outerNow = await get(outer.id);
-  assert.deepEqual(outerNow.subtasks, { total: 2, done: 0, all: 2 });
+  assert.deepEqual(outerNow.subtasks, { complete: 0, total: 2, done: 0, all: 2 });
   assert.equal(outerNow.activity[0].message, `Added sub-task ${o2.key} "Orphan"`);
 
   // Files: each copy has its own stored content; documents point at the copies of files that were copied too.

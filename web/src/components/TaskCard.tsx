@@ -119,8 +119,8 @@ export function TaskCard({ task, onOpen, onStep, onMove, className = '', hideEpo
         )}
         <PriorityBadge priority={task.priority} />
         {task.subtasks.total > 0 && (
-          <span className="subtask-count" title="Sub-tasks at Alpha Complete or later">
-            Sub-tasks {task.subtasks.done}/{task.subtasks.total}
+          <span className="subtask-count" title="Sub-tasks that have moved on past this task's column">
+            Sub-tasks {task.subtasks.complete}/{task.subtasks.total} complete
           </span>
         )}
         {task.checklist.total > 0 && (

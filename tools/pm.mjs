@@ -385,13 +385,21 @@ async function resolveType(ref) {
   return match;
 }
 
+/**
+ * "5/10 complete": sub-tasks that have moved on past the task's column (the count starts again each time the
+ * task moves on). A server from before that count reports Alpha Complete or later instead: "5/10 done".
+ */
+function subtaskProgress(s) {
+  return s.complete !== undefined ? `${s.complete}/${s.total} complete` : `${s.done}/${s.total} done`;
+}
+
 function printTask(t, detail = false) {
   const cats = t.categories?.map((c) => c.name).join(', ');
   // Blocked: it has caught up with a task that blocks it (same column or further on) and waits for it to move on.
   console.log(`${t.key}  [${t.statusLabel}]  ${t.title}${t.openBlockers ? `  BLOCKED by ${plural(t.openBlockers, 'task', 'tasks')}` : ''}`);
   console.log(`  type=${t.type} priority=${t.priority}${t.epochName ? ` epoch="${t.epochName}"` : ''}${cats ? ` categories=${cats}` : ''}` +
     ` time=${fmtMin(t.loggedMinutes)}${t.estimateMinutes ? `/${fmtMin(t.estimateMinutes)}` : ''}` +
-    `${t.parent ? ` parent=${t.parent.key}` : ''}${t.subtasks?.total ? ` subtasks=${t.subtasks.done}/${t.subtasks.total} done` : ''}` +
+    `${t.parent ? ` parent=${t.parent.key}` : ''}${t.subtasks?.total ? ` subtasks=${subtaskProgress(t.subtasks)}` : ''}` +
     `${t.subtasks?.all > t.subtasks?.total ? ` (${t.subtasks.all} at all levels)` : ''}`);
   if (!detail) return;
   if (t.parent) {
@@ -968,7 +976,9 @@ const commands = {
         const t = await get(`/api/v1/tasks/${await taskRef(rest[0])}`);
         return out(flags, t.children, (cs) => {
           if (!cs.length) return console.log(`${t.key} has no sub-tasks.${t.parent ? ` It is a sub-task of ${t.parent.key}.` : ''}`);
-          console.log(`${t.key} "${t.title}": ${t.subtasks.done}/${t.subtasks.total} sub-tasks done (Alpha Complete or later)`);
+          console.log(`${t.key} "${t.title}": sub-tasks ${subtaskProgress(t.subtasks)}${
+            t.subtasks.complete !== undefined ? ` (moved on past ${t.statusLabel ?? t.status})` : ' (Alpha Complete or later)'
+          }`);
           cs.forEach(printSubtask);
         });
       }

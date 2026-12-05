@@ -65,8 +65,12 @@ export interface Task {
   parent: { id: number; key: string; title: string } | null;
   /** The tasks above this one, from the top-level task down to its parent ([] for a top-level task). */
   ancestorIds: number[];
-  /** Its own sub-tasks (`done`: at Alpha Complete or later) and its sub-tasks at every level (`all`). */
-  subtasks: { done: number; total: number; all: number };
+  /**
+   * Its own sub-tasks: `complete` have moved on to a later column than this task (or both are in the last
+   * column), so the count starts again each time it moves on; `done` are at Alpha Complete or later. `all`
+   * counts its sub-tasks at every level.
+   */
+  subtasks: { complete: number; done: number; total: number; all: number };
   categories: Category[];
   sortOrder: number;
   createdBy: string;

@@ -145,7 +145,7 @@ export function ListPage() {
                       <td>
                         {t.parent && <span className="tiny sub-mark" title={`Sub-task of ${t.parent.key} "${t.parent.title}"`}>↳ {t.parent.key} </span>}
                         <span style={{ fontWeight: 600 }}>{t.title}</span>
-                        {t.subtasks.total > 0 && <span className="tiny muted"> · sub-tasks {t.subtasks.done}/{t.subtasks.total}</span>}
+                        {t.subtasks.total > 0 && <span className="tiny muted"> · sub-tasks {t.subtasks.complete}/{t.subtasks.total} complete</span>}
                       </td>
                       <td><StatusPill status={t.status} label={t.statusLabel} /></td>
                       <td><PriorityBadge priority={t.priority} /></td>

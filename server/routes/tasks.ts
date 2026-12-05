@@ -39,6 +39,7 @@ interface TaskRow {
   parent_title: string | null;
   subtask_total: number;
   subtask_done: number;
+  subtask_complete: number;
   sort_order: number;
   created_by: string;
   created_at: string;
@@ -87,6 +88,8 @@ const TASK_SELECT = `
     pt.number AS parent_number, pt.title AS parent_title,
     (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id) AS subtask_total,
     (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.status NOT IN (${NOT_DONE_STATUSES})) AS subtask_done,
+    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id
+      AND (${columnSql('c.status')} > ${columnSql('t.status')} OR (c.status = '${LAST_STATUS}' AND t.status = '${LAST_STATUS}'))) AS subtask_complete,
     (SELECT COUNT(*) FROM task_links l JOIN tasks b ON b.id = l.source_id
       WHERE l.target_id = t.id AND l.kind = 'blocks' AND b.status <> '${LAST_STATUS}'
         AND ${columnSql('t.status')} >= ${columnSql('b.status')}) AS open_blockers,
@@ -229,10 +232,12 @@ function toDto(row: TaskRow, cats: Map<number, CategoryRef>, nesting: Nesting) {
     /** The tasks above this one, from the top-level task down to its parent ([] for a top-level task). */
     ancestorIds: nesting.ancestorIds,
     /**
-     * This task's own sub-tasks ("total"), how many of those are done (at Alpha Complete or later), and its
-     * sub-tasks at every level ("all": theirs too, and so on).
+     * This task's own sub-tasks ("total"); how many of those are complete for the phase it is in ("complete":
+     * moved on to a later column than this task, or both in the last column, so the count starts again each
+     * time this task moves on); how many are at Alpha Complete or later ("done", kept for older clients); and
+     * its sub-tasks at every level ("all": theirs too, and so on).
      */
-    subtasks: { done: row.subtask_done, total: row.subtask_total, all: nesting.all },
+    subtasks: { complete: row.subtask_complete, done: row.subtask_done, total: row.subtask_total, all: nesting.all },
     categories,
     sortOrder: row.sort_order,
     createdBy: row.created_by,
