@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT (the full text is in Project Manager's LICENSE file). Keep this notice in copies.
 //
 // Connects one of your code projects to the Project Manager for your coding agent: Claude Code, or any agent
-// that reads AGENTS.md (OpenAI Codex, Cursor, GitHub Copilot and others). Runs on the server or on any other
+// that reads AGENTS.md (OpenAI Codex, Cursor, GitHub Copilot, Google Antigravity and others). Runs on the server or on any other
 // computer (Windows, macOS or Linux) and needs only Node.js 18+.
 //
 // On the server, from your code project's folder:
@@ -20,14 +20,16 @@
 //       Claude Code    .claude/skills/project-tracker, plus a "Project tracking" section in CLAUDE.md
 //                      (in .claude/CLAUDE.md instead, when that's where the project keeps its instructions)
 //       other agents   .agents/skills/project-tracker (the shared Agent Skills folder), plus a section in AGENTS.md
-//       both           .claude/skills/project-tracker, plus sections in CLAUDE.md and AGENTS.md
+//       both           both skill folders, plus sections in CLAUDE.md and AGENTS.md (each pointing at its own copy)
 //   - writes <project>/.pm.json (server, token, project) and git-ignores it
 //   - tests the connection with the pm tool
 // Re-run it any time to update the skill files or to add another agent; the saved token and project are kept.
 //
 // Options: --url <server>  --dir <folder>  --project <KEY>  --agent claude|agents|both  --new-token
 //          --epoch <name>  --yes (no questions)
-// The token can also come from the PM_TOKEN environment variable (keeps it out of your shell history).
+// The token can also come from the PM_TOKEN environment variable (keeps it out of your shell history). With both
+// agents, the one that reads AGENTS.md can have a token of its own (asked for, or PM_AGENTS_TOKEN), so its changes
+// show under its own name; it's saved as "agentTokens" in .pm.json.
 
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -125,13 +127,22 @@ function suggestKey(name) {
   return key.replace(/^[0-9]+/, '').slice(0, 10);
 }
 
-/** Where each choice puts the skill (paths relative to the code project) and which instruction files get a section. */
+const CLAUDE_SKILL = '.claude/skills/project-tracker';
+/** The shared Agent Skills folder (Codex, Antigravity and others look for skills here). */
+const AGENTS_SKILL = '.agents/skills/project-tracker';
+/**
+ * Where each choice puts the skill (paths relative to the code project) and which instruction files get a section.
+ * `skill` is the copy the installer tests; `skills` are all the copies it installs.
+ */
 const AGENTS = {
-  claude: { label: 'Claude Code', skill: '.claude/skills/project-tracker', instructions: ['CLAUDE.md'] },
-  agents: { label: 'agents that read AGENTS.md', skill: '.agents/skills/project-tracker', instructions: ['AGENTS.md'] },
-  both: { label: 'Claude Code and agents that read AGENTS.md', skill: '.claude/skills/project-tracker', instructions: ['CLAUDE.md', 'AGENTS.md'] },
+  claude: { label: 'Claude Code', skill: CLAUDE_SKILL, skills: [CLAUDE_SKILL], instructions: ['CLAUDE.md'] },
+  agents: { label: 'agents that read AGENTS.md', skill: AGENTS_SKILL, skills: [AGENTS_SKILL], instructions: ['AGENTS.md'] },
+  // Agents that read AGENTS.md also find skills in .agents/skills, so each agent gets a copy where it looks.
+  both: { label: 'Claude Code and agents that read AGENTS.md', skill: CLAUDE_SKILL, skills: [CLAUDE_SKILL, AGENTS_SKILL], instructions: ['CLAUDE.md', 'AGENTS.md'] },
 };
-const SKILL_LOCATIONS = ['.claude/skills/project-tracker', '.agents/skills/project-tracker'];
+const SKILL_LOCATIONS = [CLAUDE_SKILL, AGENTS_SKILL];
+/** The copy an instruction file points at: CLAUDE.md at Claude's, AGENTS.md at the shared one. */
+const skillFor = (agent, name) => (name === 'AGENTS.md' && agent.skills.includes(AGENTS_SKILL) ? AGENTS_SKILL : agent.skill);
 /** The skill and the instructions template name the Claude location; other installs get their own path. */
 const SOURCE_SKILL_PATH = '.claude/skills/project-tracker';
 const forSkillDir = (text, skill) => text.replaceAll(SOURCE_SKILL_PATH, skill);
@@ -238,13 +249,13 @@ async function main() {
     if (!interactive) agentKey = detected;
     while (!agentKey) {
       say('1. Claude Code');
-      say('2. An agent that reads AGENTS.md: OpenAI Codex, Cursor, GitHub Copilot and others');
-      say('3. Both (for example while you try another agent)');
+      say('2. An agent that reads AGENTS.md: OpenAI Codex, Cursor, GitHub Copilot, Google Antigravity and others');
+      say('3. Both (Claude Code and one of those, e.g. Antigravity)');
       agentKey = parseAgent(await ask('Your choice', { claude: '1', agents: '2', both: '3' }[detected]));
     }
   }
   const agent = AGENTS[agentKey];
-  ok(`${agent.label}: skill in ${agent.skill}, instructions in ${shownInstructions(dir, agent)}`);
+  ok(`${agent.label}: skill in ${agent.skills.join(' and ')}, instructions in ${shownInstructions(dir, agent)}`);
 
   // ---- 4. API token -----------------------------------------------------------------------------
   step('Connecting with your API token');
@@ -256,7 +267,8 @@ async function main() {
     /* none yet */
   }
   if (!saved || typeof saved !== 'object' || Array.isArray(saved)) saved = {};
-  let token = flag('new-token') ? undefined : (process.env.PM_TOKEN ?? saved.token);
+  // --new-token skips the saved token, not one given in the environment.
+  let token = process.env.PM_TOKEN ?? (flag('new-token') ? undefined : saved.token);
   const reused = Boolean(token) && token === saved.token;
   if (!token) {
     if (!interactive) stop('No API token. Set the PM_TOKEN environment variable (no one is here to paste it).');
@@ -264,7 +276,7 @@ async function main() {
     say('(name it after this computer, e.g. claude-laptop; the project key is added in front: KEY-claude-laptop).');
     say('New project? Make it first with Settings > + New project.');
     say('Paste it below and press Enter. Nothing appears while you paste; that is normal.');
-    token = await askHidden('API token');
+    token = await askHidden(agentKey === 'both' ? 'API token (for Claude Code; the other agent can have its own next)' : 'API token');
   }
   token = token.trim();
   if (!/^pm_[A-Za-z0-9_-]{20,}$/.test(token)) {
@@ -317,9 +329,49 @@ async function main() {
   }
   ok(`${project.key}  ${project.name}`);
 
+  // ---- 5b. A token of its own for the other agent ---------------------------------------------------
+  // With both agents, the one that reads AGENTS.md can have its own token, so its changes show under its own name.
+  // pm picks it by the folder its copy is in (.agents/skills), from "agentTokens" in .pm.json.
+  let agentsToken;
+  if (agentKey === 'both') {
+    step('Choosing the token for agents that read AGENTS.md (e.g. Antigravity)');
+    const savedOwn = saved.agentTokens && typeof saved.agentTokens === 'object' ? saved.agentTokens.agents : undefined;
+    agentsToken = process.env.PM_AGENTS_TOKEN ?? (flag('new-token') ? undefined : savedOwn);
+    if (!agentsToken && interactive) {
+      say(`Give it a token of its own so its changes show under its own name: in ${project.key}'s settings, API tokens >`);
+      say(`Create token, named e.g. antigravity (it shows up as ${project.key}-antigravity). Or press Enter to share the token above.`);
+      agentsToken = await askHidden('API token for agents that read AGENTS.md (Enter: share)');
+    }
+    agentsToken = agentsToken?.trim() || undefined;
+    if (agentsToken === token) agentsToken = undefined;
+    if (agentsToken) {
+      if (!/^pm_[A-Za-z0-9_-]{20,}$/.test(agentsToken)) stop('That does not look like an API token (they start with pm_ and are about 46 characters).');
+      let other;
+      try {
+        other = await api(url, 'GET', '/api/auth/me', { token: agentsToken });
+      } catch {
+        stop('The server rejected the token for agents that read AGENTS.md (deleted or mistyped?). Create a new one and copy it right away.');
+      }
+      if (other.user.id !== me.user.id) stop(`That token belongs to ${other.user.username}, not ${me.user.username}. Use a token of your own account.`);
+      if (other.project && other.project.key.toUpperCase() !== project.key.toUpperCase()) {
+        stop(`That token works in ${other.project.key} only, not ${project.key}. Make it in ${project.key}'s settings instead.`);
+      }
+      ok(`${agentsToken === savedOwn ? 'the saved token works' : 'token works'}: their changes show up as "${other.actor}"`);
+    } else {
+      ok(`they share the token above: their changes show up as "${me.actor}" too`);
+    }
+  }
+
   // ---- 6. Save the settings ---------------------------------------------------------------------
   // Anything else already in the file is kept, like "fallbackUrls" (other addresses of the server, see pm help).
   const cfg = { ...saved, url, token, project: project.key };
+  if (agentKey === 'both') {
+    const own = { ...(saved.agentTokens && typeof saved.agentTokens === 'object' ? saved.agentTokens : {}) };
+    if (agentsToken) own.agents = agentsToken;
+    else delete own.agents;
+    if (Object.keys(own).length) cfg.agentTokens = own;
+    else delete cfg.agentTokens;
+  }
   if (Array.isArray(cfg.fallbackUrls)) {
     cfg.fallbackUrls = cfg.fallbackUrls.filter((u) => String(u).trim().replace(/\/+$/, '') !== url); // tried first anyway
     if (!cfg.fallbackUrls.length) delete cfg.fallbackUrls;
@@ -357,8 +409,8 @@ async function main() {
       stop(`Could not get ${name} (${err.message}).`);
     }
   }
-  // The chosen location, plus any copy an earlier run left in the other one, so no stale copy stays behind.
-  const skillDirs = [agent.skill, ...SKILL_LOCATIONS.filter((s) => s !== agent.skill && fs.existsSync(path.join(dir, s, 'SKILL.md')))];
+  // The chosen locations, plus any copy an earlier run left in the other one, so no stale copy stays behind.
+  const skillDirs = [...agent.skills, ...SKILL_LOCATIONS.filter((s) => !agent.skills.includes(s) && fs.existsSync(path.join(dir, s, 'SKILL.md')))];
   for (const skill of skillDirs) {
     const target = path.join(dir, ...skill.split('/'));
     fs.mkdirSync(target, { recursive: true });
@@ -393,17 +445,23 @@ async function main() {
         ? `- Default epoch for new work: **${epoch}** (ask me if a request clearly belongs elsewhere)`
         : '- Default epoch for new work: not set yet; ask me which epoch to use (`pm epoch list` shows them)';
     }
-    const snippet = forSkillDir(files['instructions.md'], agent.skill).replace(/^- Default epoch for new work:.*$/m, () => epochLine);
+    const snippet = forSkillDir(files['instructions.md'], skillFor(agent, name)).replace(/^- Default epoch for new work:.*$/m, () => epochLine);
     fs.appendFileSync(file, `${existing && !existing.endsWith('\n') ? '\n' : ''}${existing ? '\n' : ''}${snippet}`);
     ok(`added a Project tracking section to ${file}`);
   }
 
   // ---- 9. Test ----------------------------------------------------------------------------------
   step('Testing the pm tool your agent will use');
-  const pmTool = path.join(dir, ...agent.skill.split('/'), 'pm.mjs');
-  const test = spawnSync(process.execPath, [pmTool, 'whoami'], { cwd: dir, encoding: 'utf8' });
-  if (test.status !== 0) stop(`The pm tool failed: ${(test.stderr || test.stdout).trim()}`);
-  ok(test.stdout.trim().replace(/\r?\n/g, '\n       '));
+  // Each copy, since with two agents each may use its own token. Only with .pm.json, as the agents will run it: a
+  // token given to this installer in the environment would otherwise win.
+  const env = { ...process.env };
+  for (const k of ['PM_URL', 'PM_TOKEN', 'PM_PROJECT', 'PM_AGENT', 'PM_AGENTS_TOKEN']) delete env[k];
+  for (const skill of agent.skills) {
+    const pmTool = path.join(dir, ...skill.split('/'), 'pm.mjs');
+    const test = spawnSync(process.execPath, [pmTool, 'whoami'], { cwd: dir, encoding: 'utf8', env });
+    if (test.status !== 0) stop(`The pm tool in ${skill} failed: ${(test.stderr || test.stdout).trim()}`);
+    ok(`${agent.skills.length > 1 ? `${skill}: ` : ''}${test.stdout.trim().replace(/\r?\n/g, '\n       ')}`);
+  }
 
   console.log(`\n${paint(32, 'ALL DONE.')}`);
   if (agentKey !== 'agents') {
@@ -412,7 +470,7 @@ async function main() {
   }
   if (agentKey !== 'claude') {
     say('Other agents: start a new chat in this folder so the agent reads AGENTS.md. If yours reads a different');
-    say(`instruction file, add this line to it: Follow ${agent.skill}/SKILL.md to track all work in the Project Manager.`);
+    say(`instruction file, add this line to it: Follow ${skillFor(agent, 'AGENTS.md')}/SKILL.md to track all work in the Project Manager.`);
   }
   say('Then ask: "What tasks are open in the project tracker?"');
 }

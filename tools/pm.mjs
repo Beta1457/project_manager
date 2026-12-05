@@ -10,6 +10,9 @@
 //   2. .pm.json in the current directory or any parent: {"url": "http://SERVER:8080", "token": "pm_...", "project": "KEY"}
 //   3. ~/.pm.json
 // "project" picks which of your projects the commands work in; --project KEY overrides it for one command.
+// "agentTokens": {"agents": "pm_..."} in .pm.json gives one agent its own token, so its changes show under its own
+// name: the copy of pm in .agents/skills uses "agents", the copy in .claude/skills uses "claude", and either falls
+// back to "token". PM_AGENT names the agent for a copy kept somewhere else.
 // "fallbackUrls": ["https://pm.example.ts.net"] in .pm.json lists other addresses of the same server, tried in order
 // when "url" doesn't answer (the home address first, say, then Tailscale when away). PM_URL can hold several
 // addresses too, separated by commas.
@@ -23,6 +26,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // ---------------------------------------------------------------- config ----
 
@@ -39,9 +43,22 @@ function findConfig() {
   return fs.existsSync(home) ? home : null;
 }
 
+/**
+ * Which agent this copy of pm belongs to, from the skill folder it is in: .claude/skills → "claude",
+ * .agents/skills → "agents" (or PM_AGENT). Picks that agent's token from "agentTokens" in .pm.json.
+ */
+function agentOfThisCopy() {
+  if (process.env.PM_AGENT) return process.env.PM_AGENT.trim().toLowerCase();
+  const parts = path.resolve(fileURLToPath(import.meta.url)).split(path.sep).map((p) => p.toLowerCase());
+  const i = parts.lastIndexOf('skills');
+  return { '.claude': 'claude', '.agents': 'agents' }[i > 0 ? parts[i - 1] : ''];
+}
+
 function loadConfig() {
   let url = process.env.PM_URL;
   let token = process.env.PM_TOKEN;
+  /** The agent whose own token is used (from "agentTokens"), if any. */
+  let agent;
   let project = process.env.PM_PROJECT;
   let fallbacks = [];
   let file = null;
@@ -55,7 +72,12 @@ function loadConfig() {
         urlFrom = file;
         fallbacks = [].concat(cfg.fallbackUrls ?? []);
       }
-      token ||= cfg.token;
+      if (!token) {
+        const name = agentOfThisCopy();
+        const own = name && cfg.agentTokens && typeof cfg.agentTokens === 'object' ? cfg.agentTokens[name] : undefined;
+        if (own) agent = name;
+        token = own || cfg.token;
+      }
       project ||= cfg.project;
     }
   }
@@ -73,7 +95,7 @@ function loadConfig() {
     }
     if (protocol !== 'http:' && protocol !== 'https:') fail(`"${u}" in ${urlFrom} is not a web address like http://SERVER:8080 or https://SERVER`);
   }
-  return { urls, token, project: project ? String(project) : undefined, file };
+  return { urls, token, project: project ? String(project) : undefined, file, agent };
 }
 
 /** Headers for every request: the token, and the project the command works in. */
@@ -500,7 +522,8 @@ function taskBody(flags) {
 
 // ---------------------------------------------------------------- offline ----
 // When the server can't be reached, changes to tasks and time tracking are saved on this computer and sent, oldest
-// first, by the next pm command that reaches it (or pm queue send). One queue per .pm.json, in ~/.pm-offline. What's
+// first, by the next pm command that reaches it (or pm queue send). One queue per .pm.json (and per agent with its own
+// token), in ~/.pm-offline. What's
 // saved is the command itself, run again later with the token of that time: the queue never holds the token.
 
 /** Commands that can be saved for later: each sends one request (all or nothing), so sending it later can't half-repeat it. */
@@ -518,9 +541,11 @@ let KEYS = {};
 let CREATED;
 
 function outboxFile() {
-  const where = CFG.file ? path.resolve(CFG.file) : `env ${CFG.urls.join(' ')}`;
+  // An agent with its own token gets its own queue: saved commands are sent with the token of whoever sends them.
+  const file = CFG.file ? path.resolve(CFG.file) : `env ${CFG.urls.join(' ')}`;
+  const where = CFG.agent ? `${file}#${CFG.agent}` : file;
   const id = crypto.createHash('sha256').update(process.platform === 'win32' ? where.toLowerCase() : where).digest('hex').slice(0, 10);
-  const name = CFG.file ? path.basename(path.dirname(where)).replace(/[^\w.-]/g, '_') : 'env';
+  const name = (CFG.file ? path.basename(path.dirname(file)).replace(/[^\w.-]/g, '_') : 'env') + (CFG.agent ? `-${CFG.agent.replace(/[^\w.-]/g, '_')}` : '');
   return path.join(os.homedir(), '.pm-offline', `${name}-${id}.json`);
 }
 
@@ -2044,6 +2069,8 @@ Offline:  when the server can't be reached, changes to tasks (create, update, st
           pm queue (what's saved) | queue send | queue retry [id] (refused ones) | queue drop <id|failed|timer>
 Addresses: "fallbackUrls" in .pm.json lists other addresses of the same server, tried in order when "url" doesn't
           answer (pm whoami shows which one answered)
+Two agents: "agentTokens": {"agents": "pm_..."} in .pm.json gives the copy of pm in .agents/skills its own token
+          (and "claude" the copy in .claude/skills), so each agent's changes show under its own name
 
 Statuses: Open → In Progress → Alpha QA → Alpha Complete → Beta In Progress → Beta QA → Beta Complete → Ready to Ship
 Folder and epoch names are matched case-insensitively; use the id if a name is ambiguous.

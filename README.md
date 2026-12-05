@@ -1,6 +1,6 @@
 # Project Manager
 
-A self-hosted project tracker that runs on your own computer or home server. You use it from a phone or desktop browser, and **your AI coding agent uses it too** (Claude Code, or agents that read `AGENTS.md` such as Codex, Cursor and Copilot): it creates and updates tasks, tracks its time and keeps an architecture diagram in sync while it codes. Your data stays in one folder on your machine, and nothing is sent anywhere else.
+A self-hosted project tracker that runs on your own computer or home server. You use it from a phone or desktop browser, and **your AI coding agent uses it too** (Claude Code, or agents that read `AGENTS.md` such as Codex, Cursor, Copilot and Antigravity): it creates and updates tasks, tracks its time and keeps an architecture diagram in sync while it codes. Your data stays in one folder on your machine, and nothing is sent anywhere else.
 
 ![The board: a column per status, each card showing its epoch, key, type, categories, priority, checklist progress and logged time, and sub-tasks marked with their parent](docs/images/board.png)
 
@@ -100,7 +100,7 @@ Open `http://localhost:8080` on the server itself, or `http://<server address>:8
 
 ## Connect your coding agent
 
-The integration is a **skill** (instructions in the open Agent Skills format) plus a small CLI (`pm`). It works with Claude Code and with agents that read `AGENTS.md`, such as OpenAI Codex, Cursor and GitHub Copilot. You install it into each code project (repository) you want tracked. Your agent then reads and writes tasks as you work: ask for a feature and it finds or creates the task, moves it to **In Progress**, starts a timer, adds notes, and moves it to **Alpha QA** with a list of the tests it ran. It never moves a task past Alpha QA unless you say so.
+The integration is a **skill** (instructions in the open Agent Skills format) plus a small CLI (`pm`). It works with Claude Code and with agents that read `AGENTS.md`, such as OpenAI Codex, Cursor, GitHub Copilot and Google Antigravity. Pick **Both** to use Claude Code and one of those in the same project. You install it into each code project (repository) you want tracked. Your agent then reads and writes tasks as you work: ask for a feature and it finds or creates the task, moves it to **In Progress**, starts a timer, adds notes, and moves it to **Alpha QA** with a list of the tests it ran. It never moves a task past Alpha QA unless you say so.
 
 It works both ways. Jot an idea on your phone, photos included, then tell your agent *"work on APP-14"* or *"look at my new ideas"*. It reads the task and its images, fills in the details and builds it.
 
@@ -135,8 +135,8 @@ The installer:
   | Agent | Skill folder | Instruction file |
   |---|---|---|
   | Claude Code | `.claude/skills/project-tracker/` | `CLAUDE.md`, or `.claude/CLAUDE.md` if that's where your project keeps its instructions |
-  | Agents that read `AGENTS.md` (Codex, Cursor, Copilot and others) | `.agents/skills/project-tracker/` | `AGENTS.md` |
-  | Both | `.claude/skills/project-tracker/` | `CLAUDE.md` and `AGENTS.md` |
+  | Agents that read `AGENTS.md` (Codex, Cursor, Copilot, Antigravity and others) | `.agents/skills/project-tracker/` | `AGENTS.md` |
+  | Both | `.claude/skills/project-tracker/` and `.agents/skills/project-tracker/` | `CLAUDE.md` and `AGENTS.md`, each pointing at its own copy |
 
 - writes `.pm.json` with the server address, your token and the project, and adds it to `.gitignore` (it holds your token: never commit it)
 - finishes with a connection test
@@ -144,6 +144,8 @@ The installer:
 Re-run it after updating the Project Manager to refresh the skill files; it keeps your token and project. Switching agents later is a re-run too: pick the new agent, or **Both** while you try it out. The installer never deletes anything, so remove the old agent's folder and section yourself once you're done with it. If your agent reads a different instruction file, add a line telling it to follow the skill's `SKILL.md`.
 
 Options: `--agent claude|agents|both`, `--project KEY`, `--epoch "Version 1.0"` (default epoch for new work), `--url http://SERVER:PORT`, `--dir <folder>`, `--new-token`, `--yes`. The token can also come from the `PM_TOKEN` environment variable.
+
+**Two agents, two tokens.** With **Both**, the installer asks for a second token for the agent that reads `AGENTS.md` (press Enter to share the first). Each agent's changes then show under its own name, such as `GAME-claude` and `GAME-antigravity`, and each has its own running timer. The second token is saved in `.pm.json` as `"agentTokens": {"agents": "pm_..."}`; the copy of `pm` in `.agents/skills` uses it and the copy in `.claude/skills` uses `"token"`. These are Project Manager tokens: your agents' own AI accounts and keys (Anthropic, Google) are never given to the Project Manager.
 
 **3. Start a new chat with your agent** in that folder so it picks up the skill (in VS Code, reload the window). Claude Code asks for permission the first time it runs a `pm` command. To allow all tracker calls up front, add this to the repo's `.claude/settings.json`:
 
