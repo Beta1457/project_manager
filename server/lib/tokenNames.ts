@@ -3,16 +3,16 @@ import { conflict } from './errors.ts';
 
 // A token's name is the actor in activity logs and owns its own running timer, so names are unique on the
 // server (and never match a username). A token limited to one project is named after it, KEY-name
-// (e.g. BH-claude-laptop), so each project can have its own "claude-laptop".
+// (e.g. APP-claude-laptop), so each project can have its own "claude-laptop".
 
 const hasKey = (key: string, name: string) => name.toUpperCase().startsWith(`${key.toUpperCase()}-`);
 
-/** "claude" in project BH → "BH-claude" (a name that already starts with "BH-" stays as it is). */
+/** "claude" in project APP → "APP-claude" (a name that already starts with "APP-" stays as it is). */
 export function withProjectKey(key: string, name: string): string {
   return hasKey(key, name) ? name : `${key}-${name}`;
 }
 
-/** "BH-claude" → "claude". */
+/** "APP-claude" → "claude". */
 export function withoutProjectKey(key: string, name: string): string {
   return hasKey(key, name) && name.length > key.length + 1 ? name.slice(key.length + 1) : name;
 }
@@ -43,7 +43,7 @@ export function nameForProject(name: string, fromKey: string | null, toKey: stri
   return toKey ? withProjectKey(toKey, base) : base;
 }
 
-/** After a project's key changes: BH-claude becomes NEW-claude. Call inside the same transaction. */
+/** After a project's key changes: APP-claude becomes NEW-claude. Call inside the same transaction. */
 export function rekeyProjectTokens(db: DB, projectId: number, oldKey: string, newKey: string): void {
   const tokens = db.prepare('SELECT id, name FROM api_tokens WHERE project_id = ?').all(projectId) as Array<{ id: number; name: string }>;
   for (const t of tokens) renameToken(db, t.id, t.name, nameForProject(t.name, oldKey, newKey));

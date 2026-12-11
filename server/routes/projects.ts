@@ -164,7 +164,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
       tx(db, () => {
         if (key !== p.key) assertKeyFree(db, key, p.id);
         db.prepare('UPDATE projects SET key = ?, name = ?, color = ?, updated_at = ? WHERE id = ?').run(key, name, color, nowIso(), p.id);
-        // Its tokens are named after the key: BH-claude becomes NEW-claude.
+        // Its tokens are named after the key: APP-claude becomes NEW-claude.
         if (key !== p.key) rekeyProjectTokens(db, p.id, p.key, key);
       });
       changed(p.id, auth.userId, auth.actor);

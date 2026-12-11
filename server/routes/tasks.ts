@@ -106,6 +106,17 @@ function categoryMap(db: DB, projectId: number): Map<number, CategoryRef> {
   return new Map(rows.map((r) => [r.id, { id: r.id, name: r.name, color: r.color }]));
 }
 
+/**
+ * Search text as typed, tidied: invisible characters dropped, and the dashes a phone keyboard may put in (‐ ‑ ‒ – — ―
+ * −) read as "-", so "APP–12" is still a key.
+ */
+export function normalizeSearch(raw: string): string {
+  return raw
+    .replace(/[​-‍⁠﻿]/g, '')
+    .replace(/[‐-―−]/g, '-')
+    .trim();
+}
+
 /** "APP-12" for a task id (for activity messages). */
 export function keyOf(db: DB, id: number): string {
   const r = db.prepare('SELECT p.key, t.number FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?').get(id) as
@@ -1039,15 +1050,21 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
     const params: Array<string | number> = [project.id];
     let prefix = '';
 
-    if (q.q) {
-      const m = /^([A-Za-z][A-Za-z0-9]{0,9})-(\d+)$/.exec(q.q.trim());
-      if (m) {
-        // A key from another project matches nothing here.
-        where.push(m[1].toUpperCase() === project.key.toUpperCase() ? 't.number = ?' : '0 = ?');
-        params.push(Number(m[2]));
+    // Search: words in the title or description. A key of this project (APP-12) or a task number (12, #12) also
+    // finds that task, whose own text seldom contains its key, next to the tasks that mention it.
+    const search = q.q ? normalizeSearch(q.q) : '';
+    if (search) {
+      const text = "(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')";
+      const key = /^([A-Za-z][A-Za-z0-9]{0,9})-(\d+)$/.exec(search);
+      const hashed = key ? null : /^#?(\d+)$/.exec(search)?.[1];
+      const num = key ? (key[1].toUpperCase() === project.key.toUpperCase() ? key[2] : null) : hashed;
+      // "#12" mentions are found as "12" (they're written APP-12).
+      const like = `%${(hashed ?? search).replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+      if (num) {
+        where.push(`(t.number = ? OR ${text})`);
+        params.push(Number(num), like, like);
       } else {
-        where.push("(t.title LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\')");
-        const like = `%${q.q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
+        where.push(text);
         params.push(like, like);
       }
     }

@@ -84,7 +84,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       const project = tokenProject(req.body.projectId, auth.userId);
       const given = nonEmpty(req.body.name, 'Name', 40);
       if (!/^[A-Za-z0-9_.-]+$/.test(given)) throw badRequest('Token name may contain letters, numbers, _ . - (it appears in activity logs)');
-      // A project's tokens are named after it (BH-claude), so each project can have its own "claude".
+      // A project's tokens are named after it (APP-claude), so each project can have its own "claude".
       const name = project ? withProjectKey(project.key, given) : given;
       // The name is the actor in activity logs and owns its own running timer, so it must not
       // collide with another token or with a username.
@@ -108,7 +108,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
 
   /**
    * Limits a token to one project, or (projectId null) lets it work in all of them again.
-   * Its name follows: claude → BH-claude, and back. Its time entries are renamed with it.
+   * Its name follows: claude → APP-claude, and back. Its time entries are renamed with it.
    */
   app.patch<{ Params: { id: string }; Body: { projectId: number | null } }>(
     '/api/v1/tokens/:id',

@@ -173,6 +173,26 @@ test('task lifecycle: create, validate, advance, status by label, filter', async
   assert.equal(ep.body.taskEstimateMinutes, 90);
 });
 
+test('search: a key or a bare number finds that task and the tasks that mention it', async () => {
+  const target = (await call('POST', '/api/v1/tasks', { title: 'Lantern flicker on reload' })).body;
+  const n = target.key.split('-')[1];
+  const mention = (await call('POST', '/api/v1/tasks', { title: 'Lantern follow-up', description: `Relates to ${target.key}.` })).body;
+  const keys = async (q: string) =>
+    ((await call('GET', `/api/v1/tasks?q=${encodeURIComponent(q)}`)).body.tasks as Json[]).map((t) => t.key).sort();
+  const both = [target.key, mention.key].sort();
+  // The task's own text doesn't contain its number, so searching its number used to find only the tasks mentioning it.
+  assert.deepEqual(await keys(n), both, 'a bare number');
+  assert.deepEqual(await keys(`#${n}`), both, '#number');
+  assert.deepEqual(await keys(target.key), both, 'the key');
+  assert.deepEqual(await keys(target.key.toLowerCase()), both, 'the key in lower case');
+  assert.deepEqual(await keys(` ${target.key.replace('-', '–')}​ `), both, 'a phone dash and an invisible character');
+  // Words still search titles and descriptions only.
+  assert.deepEqual(await keys('flicker on reload'), [target.key]);
+  // Another project's key isn't a task here, but tasks here may mention it.
+  const other = (await call('POST', '/api/v1/tasks', { title: 'Cross-project note', description: 'See ZZ-7 too.' })).body;
+  assert.deepEqual(await keys('ZZ-7'), [other.key]);
+});
+
 test('board move ordering', async () => {
   const ids: number[] = [];
   for (const title of ['A', 'B', 'C']) {
