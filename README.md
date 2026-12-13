@@ -84,7 +84,7 @@ Then start the server:
   .\scripts\install-service.ps1
   .\scripts\open-firewall.ps1
   ```
-  If you change the port later, run both scripts again.
+  If you change the port later, run both scripts again. Keep the Project Manager folder outside your user folder (e.g. `C:\project_manager`, not `C:\Users\you\...`): the service runs under its own low-rights account, which can't look into user folders. See [Keep it running](#keep-it-running).
 - **macOS / Linux**: `npm start`. To keep it running in the background, see [Keep it running](#keep-it-running). If you allowed network access and your computer has a firewall, let the port in: macOS asks whether `node` may accept incoming connections; with ufw on Linux, run `sudo ufw allow from 192.168.1.0/24 to any port 8080 proto tcp` (use your own network and port).
 
 Open `http://localhost:8080` on the server itself, or `http://<server address>:8080` from your phone or another computer (setup prints the address). Sign in, and the app asks you to create your first project.
@@ -189,6 +189,20 @@ The server speaks plain HTTP and is meant for your own network. **Don't forward 
 
 **Windows**: `install-service.ps1` (above) runs it as the `ProjectManager` service. Its log is `data\logs\service.log`.
 
+**It runs with few rights.** Installing the service needs an Administrator PowerShell, but the service itself doesn't run as Administrator. It runs as its own *virtual account*, `NT SERVICE\ProjectManager`: Windows creates it with the service, it has no password, and the script lets it read the app's folder and change only `data\` (database, uploads, backups and logs). Re-running the script keeps it that way.
+
+- **Keep the folder outside your user folder** (e.g. `C:\project_manager`). The service's account can't look into user folders such as `C:\Users\you`, so the script stops there and asks you to move it.
+- **Installed it with an older version?** Your service runs as LocalSystem, which has full control of the computer. Re-run `.\scripts\install-service.ps1` (as Administrator) to switch it over; your data stays as it is.
+- `-RunAsLocalSystem` installs it the old way, as LocalSystem. Only use it if the low-rights account can't work for you.
+
+Optionally, keep other accounts on the computer out of `data\` too. Depending on where the folder is, every account on the computer may be able to read it, database included. This removes the inherited permissions and gives access only to Administrators, SYSTEM and the service (`*S-1-5-32-544` and `*S-1-5-18` are the Administrators group and SYSTEM, written so they work in any Windows language). In an Administrator PowerShell, from the project folder:
+
+```powershell
+icacls .\data /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "NT SERVICE\ProjectManager:(OI)(CI)M"
+```
+
+After that, run `npm run user` and `npm run backup` from an Administrator PowerShell.
+
 **Linux (systemd)**: save this as `/etc/systemd/system/project-manager.service`, replacing the user, folder and Node path (`which node`):
 
 ```ini
@@ -208,6 +222,8 @@ WantedBy=multi-user.target
 ```
 
 Then run `sudo systemctl enable --now project-manager`. View the log with `journalctl -u project-manager`.
+
+Never run it as `root`. Your own user works; a dedicated account is safer: create one with `sudo useradd --system --shell /usr/sbin/nologin pm`, put the app where it can read it (e.g. `/opt/project_manager`, since home folders are often private), give it the data folder with `sudo chown -R pm: /opt/project_manager/data`, and set `User=pm` and that `WorkingDirectory` above.
 
 **macOS (launchd)**: save this as `~/Library/LaunchAgents/local.project-manager.plist`, replacing the folder and Node path (`which node`):
 
@@ -283,6 +299,7 @@ This app is built for a trusted home or office network, or a VPN into it:
 - Uploaded files are never served as runnable HTML on the app's own origin. HTML previews run in a sandbox with no access to your login or the API.
 - Traffic is plain HTTP, so don't expose the port to the internet: use a VPN ([docs/REMOTE-ACCESS.md](docs/REMOTE-ACCESS.md)). On Windows, the firewall script only allows your local subnet.
 - `.env`, `data/` and `.pm.json` are git-ignored, so your database, uploads and tokens stay out of the repository.
+- The server runs with few rights: on Windows the service has its own low-rights account that can only change `data\`; on Linux, don't run it as root. See [Keep it running](#keep-it-running).
 
 ## License
 
