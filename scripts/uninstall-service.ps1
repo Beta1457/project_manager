@@ -19,6 +19,16 @@ if ((Get-Service $ServiceName).Status -ne 'Stopped' -and $svc.ProcessId) {
   Stop-Process -Id $svc.ProcessId -Force -ErrorAction SilentlyContinue
   Start-Sleep 2
 }
+# Its own account goes with it, so take that account's folder permissions away first (while its name still resolves).
+if ($svc.StartName -like 'NT SERVICE\*') {
+  $root = Split-Path -Parent $PSScriptRoot
+  foreach ($folder in @($root, (Join-Path $root 'data'))) {
+    if (Test-Path $folder) {
+      icacls $folder /remove:g $svc.StartName /Q | Out-Null
+      if ($LASTEXITCODE -ne 0) { Write-Warning "Could not remove $($svc.StartName) from $folder (icacls exit code $LASTEXITCODE)." }
+    }
+  }
+}
 sc.exe delete $ServiceName | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "sc.exe delete failed (exit code $LASTEXITCODE)." }
 Write-Host "Service $ServiceName removed. Your data in data\ is untouched."

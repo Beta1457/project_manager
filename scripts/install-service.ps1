@@ -6,11 +6,15 @@
 .DESCRIPTION
   Uses NSSM (installed via winget if missing) to run `node server\index.ts` as the
   "ProjectManager" service with automatic restart on failure and rotating logs in data\logs.
+  The service runs as its own low-rights virtual account, NT SERVICE\ProjectManager (no password),
+  which may read the app's folder and change only data\. -RunAsLocalSystem keeps the old behaviour.
   The port and other settings come from .env (run `npm run setup` to change them).
   Safe to re-run after pulling updates or changing settings: it rebuilds the web UI and reinstalls the service.
 #>
 param(
-  [string]$ServiceName = 'ProjectManager'
+  [string]$ServiceName = 'ProjectManager',
+  # Run as LocalSystem (full control of the computer), as versions before this one did. Not recommended.
+  [switch]$RunAsLocalSystem
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +23,17 @@ $root = Split-Path -Parent $PSScriptRoot
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   throw 'Run this script from an elevated (Administrator) PowerShell.'
+}
+
+# The service's own account can't look into user profile folders (C:\Users\<name>), and Node checks every folder
+# in the app's path when it starts, so it would fail there. Stop before changing anything.
+if (-not $RunAsLocalSystem) {
+  $profiles = [Environment]::ExpandEnvironmentVariables((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList').ProfilesDirectory).TrimEnd('\')
+  if ($root.StartsWith("$profiles\", [StringComparison]::OrdinalIgnoreCase)) {
+    throw ("This folder is inside a user profile ($profiles), which the service's own low-rights account can't look into. " +
+      "Move the Project Manager folder somewhere else (for example C:\project_manager) and run this script from there, " +
+      "or run it with -RunAsLocalSystem (full control of the computer; not recommended).")
+  }
 }
 
 function Refresh-Path {
@@ -124,7 +139,9 @@ $settings = @(
   @('AppDirectory', $root),
   # Port and other settings are read from .env by the server itself, so changing them never needs NSSM.
   @('AppEnvironmentExtra', 'NODE_ENV=production'),
-  @('DisplayName', 'Project Manager'),
+  # Each service needs its own display name: nssm can find a service by its display name, so a second service
+  # called "Project Manager" (e.g. a test one) would have the rest of these settings written to the first.
+  @('DisplayName', $(if ($ServiceName -eq 'ProjectManager') { 'Project Manager' } else { "Project Manager ($ServiceName)" })),
   @('Description', "Self-hosted project manager (Kanban, epochs, files, diagrams) - http://localhost:$Port"),
   @('Start', 'SERVICE_AUTO_START'),
   @('AppExit', 'Default', 'Restart'),
@@ -144,6 +161,22 @@ foreach ($setting in $settings) {
   Invoke-Native "nssm set $name" { & $nssm set $ServiceName $name @values | Out-Null }
 }
 
+# The account the service runs as. Its own virtual account (created by Windows with the service, no password)
+# only needs to read the app and change data\ (database, uploads, backups, logs). LocalSystem could change anything
+# on the computer. The folder permissions are kept when the service is reinstalled, since the account's identity
+# comes from the service name.
+if ($RunAsLocalSystem) {
+  Write-Warning 'The service will run as LocalSystem, which has full control of this computer.'
+  Invoke-Native 'Setting the service account' { sc.exe config $ServiceName obj= LocalSystem | Out-Null }
+} else {
+  $account = "NT SERVICE\$ServiceName"
+  $data = Join-Path $root 'data'
+  Invoke-Native "Letting $account read the app" { icacls $root /grant "${account}:(OI)(CI)RX" /Q | Out-Null }
+  Invoke-Native "Letting $account change data\" { icacls $data /grant "${account}:(OI)(CI)M" /Q | Out-Null }
+  Invoke-Native 'Setting the service account' { sc.exe config $ServiceName obj= $account | Out-Null }
+  Write-Host "The service runs as $account (it can read this folder and change only data\)."
+}
+
 # Not exit-code checked: nssm can report "start pending" while Node boots; the health check below decides.
 & $nssm start $ServiceName | Out-Host
 $healthy = $false
@@ -152,5 +185,10 @@ while (-not $healthy -and (Get-Date) -lt $deadline) {
   try { $healthy = [bool](Invoke-RestMethod "http://127.0.0.1:$Port/api/health" -TimeoutSec 2).ok } catch { Start-Sleep -Milliseconds 500 }
 }
 if ($healthy) { Write-Host "Service is running: http://localhost:$Port" -ForegroundColor Green }
-else { Write-Warning "Service did not answer on port $Port. Check $logs\service.log" }
+else {
+  Write-Warning "Service did not answer on port $Port. Check $logs\service.log"
+  if (-not $RunAsLocalSystem) {
+    Write-Warning "If the log shows it couldn't read or write a file, its account lacks access there. Re-running with -RunAsLocalSystem works around it."
+  }
+}
 Write-Host 'If phones/other PCs cannot connect, run .\scripts\open-firewall.ps1 (as Administrator).'
