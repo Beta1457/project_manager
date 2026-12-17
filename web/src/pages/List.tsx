@@ -122,7 +122,7 @@ export function ListPage() {
                   {sorted.map((t) => (
                     <tr
                       key={t.id}
-                      className={cx(selection.has(t.id) && 'selected')}
+                      className={cx('list-row', selection.has(t.id) && 'selected', t.closed && 'closed')}
                       onClick={(e) => rowClick(e, t)}
                       // Shift+click picks a range of rows, not a stretch of text.
                       onMouseDown={(e) => e.shiftKey && e.preventDefault()}
@@ -144,6 +144,7 @@ export function ListPage() {
                       <td className="key">{t.key}</td>
                       <td>
                         {t.parent && <span className="tiny sub-mark" title={`Sub-task of ${t.parent.key} "${t.parent.title}"`}>↳ {t.parent.key} </span>}
+                        {t.closed && <span className="closed-chip" title={t.closed.reason || undefined}>Closed</span>}{' '}
                         <span style={{ fontWeight: 600 }}>{t.title}</span>
                         {t.subtasks.total > 0 && <span className="tiny muted"> · sub-tasks {t.subtasks.complete}/{t.subtasks.total} complete</span>}
                       </td>

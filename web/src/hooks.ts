@@ -16,6 +16,8 @@ export interface TaskFilters {
   createdBy?: string;
   /** "none" hides sub-tasks. */
   parent?: string;
+  /** "include" shows closed tasks too, "only" just them (left out by default). */
+  closed?: string;
 }
 
 /** A task by id or by key ("APP-12"). Both are unique on the server. */
@@ -80,9 +82,13 @@ export const useTask = (ref: TaskRef | null, enabled = true) =>
 export const useFile = (id: number, enabled = true) =>
   useQuery({ queryKey: ['file', id], queryFn: () => api.get<FileItem>(`${V1}/files/${id}`), enabled });
 
-export function useEpochs() {
+/** The project's epochs; closed ones only with `includeClosed` (pickers leave them out). */
+export function useEpochs(includeClosed = false) {
   const pid = useProjectId();
-  return useQuery({ queryKey: ['epochs', pid], queryFn: () => api.get<{ epochs: Epoch[] }>(`${V1}/epochs`, pid).then((r) => r.epochs) });
+  return useQuery({
+    queryKey: ['epochs', pid, includeClosed],
+    queryFn: () => api.get<{ epochs: Epoch[] }>(`${V1}/epochs${includeClosed ? '?closed=include' : ''}`, pid).then((r) => r.epochs),
+  });
 }
 
 export function useTemplates() {

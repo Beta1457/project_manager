@@ -89,7 +89,7 @@ export function registerProjectRoutes(app: FastifyInstance, ctx: AppContext): vo
   const dto = (p: ProjectRow) => {
     const counts = db
       .prepare(
-        `SELECT COUNT(*) AS tasks, SUM(CASE WHEN status = 'ready_to_ship' THEN 0 ELSE 1 END) AS open
+        `SELECT COUNT(*) AS tasks, SUM(CASE WHEN status = 'ready_to_ship' OR closed_at IS NOT NULL THEN 0 ELSE 1 END) AS open
          FROM tasks WHERE project_id = ?`,
       )
       .get(p.id) as { tasks: number; open: number | null };

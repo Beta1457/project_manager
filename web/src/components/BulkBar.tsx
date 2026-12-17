@@ -65,6 +65,31 @@ export function BulkBar({ selection, tasks, total }: {
       : send({ action: 'categories', remove: [id] }, `Removed "${name}" from ${them}`);
   };
 
+  // Closing keeps the tasks but hides them; with all of them closed already, the button reopens instead.
+  const allClosed = n > 0 && tasks.every((t) => t.closed);
+  const closeOrReopen = async () => {
+    if (allClosed) {
+      const done = await send<{ changed: number }>({ action: 'reopen' });
+      if (done) toast(`Reopened ${plural(done.changed, 'task')}`);
+      return;
+    }
+    const withSubs = tasks.some((t) => t.subtasks.all > 0);
+    const answer = await askConfirm({
+      title: `Close ${n === 1 ? tasks[0].key : them}?`,
+      body: `${n === 1 ? 'It is' : 'They are'} kept with ${n === 1 ? 'its' : 'their'} history, but hidden from the board and lists. You can reopen ${n === 1 ? 'it' : 'them'} later.`,
+      input: { label: 'Reason (optional)', placeholder: 'e.g. Duplicate, cut from scope, no longer needed', maxLength: 500 },
+      ...(withSubs ? { checkbox: `Also close ${n === 1 ? 'its' : 'their'} sub-tasks`, checkboxDefault: true } : {}),
+      confirmLabel: n === 1 ? 'Close task' : `Close ${them}`,
+      danger: false,
+    });
+    if (!answer.ok) return;
+    const done = await send<{ changed: number }>({ action: 'close', reason: answer.text, withSubtasks: answer.checked });
+    if (done) {
+      toast(`Closed ${plural(done.changed, 'task')}`);
+      selection.clear();
+    }
+  };
+
   const remove = async () => {
     const picked = new Set(ids);
     // Sub-tasks at every level below the selected tasks that aren't selected themselves: count below the
@@ -184,6 +209,10 @@ export function BulkBar({ selection, tasks, total }: {
           )}
           <button type="button" className="btn btn-sm" disabled={idle} onClick={() => setPickingParent(true)}>
             Parent…
+          </button>
+          <button type="button" className="btn btn-sm" disabled={idle} onClick={() => void closeOrReopen()}
+            title={allClosed ? 'Put them back on the board' : "Won't be done, but keep them: hides them from the board and lists"}>
+            {allClosed ? 'Reopen' : 'Close…'}
           </button>
           <button type="button" className="btn btn-sm btn-danger" disabled={idle} onClick={() => void remove()}>
             Delete

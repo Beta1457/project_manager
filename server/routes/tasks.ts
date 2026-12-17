@@ -40,6 +40,9 @@ interface TaskRow {
   subtask_total: number;
   subtask_done: number;
   subtask_complete: number;
+  closed_at: string | null;
+  closed_reason: string;
+  epoch_closed: number;
   sort_order: number;
   created_by: string;
   created_at: string;
@@ -75,24 +78,24 @@ const columnSql = (col: string) => `CASE ${col} ${STATUSES.map((s, i) => `WHEN '
 /**
  * Whether a task in `status` is held up by a task in `blockerStatus` that blocks it. A task can't get ahead of
  * the tasks that block it: once it has caught up with one (it is in the same column, or further on) it is
- * blocked, until that task moves on. A blocker that is Ready to Ship holds nothing up. TASK_SELECT counts the
+ * blocked, until that task moves on. A blocker that is Ready to Ship, or closed, holds nothing up. TASK_SELECT counts the
  * same thing in SQL (open_blockers), so the two must change together.
  */
-function heldUpBy(status: string, blockerStatus: string): boolean {
+function heldUpBy(status: string, blockerStatus: string, blockerClosed = false): boolean {
   const blocker = columnOf(blockerStatus);
-  return blocker >= 0 && blockerStatus !== LAST_STATUS && columnOf(status) >= blocker;
+  return !blockerClosed && blocker >= 0 && blockerStatus !== LAST_STATUS && columnOf(status) >= blocker;
 }
 
 const TASK_SELECT = `
-  SELECT t.*, p.key AS project_key, e.name AS epoch_name, e.color AS epoch_color,
+  SELECT t.*, p.key AS project_key, e.name AS epoch_name, e.color AS epoch_color, e.closed_at IS NOT NULL AS epoch_closed,
     pt.number AS parent_number, pt.title AS parent_title,
-    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id) AS subtask_total,
-    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.status NOT IN (${NOT_DONE_STATUSES})) AS subtask_done,
-    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id
+    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.closed_at IS NULL) AS subtask_total,
+    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.closed_at IS NULL AND c.status NOT IN (${NOT_DONE_STATUSES})) AS subtask_done,
+    (SELECT COUNT(*) FROM tasks c WHERE c.parent_id = t.id AND c.closed_at IS NULL
       AND (${columnSql('c.status')} > ${columnSql('t.status')} OR (c.status = '${LAST_STATUS}' AND t.status = '${LAST_STATUS}'))) AS subtask_complete,
     (SELECT COUNT(*) FROM task_links l JOIN tasks b ON b.id = l.source_id
-      WHERE l.target_id = t.id AND l.kind = 'blocks' AND b.status <> '${LAST_STATUS}'
-        AND ${columnSql('t.status')} >= ${columnSql('b.status')}) AS open_blockers,
+      WHERE l.target_id = t.id AND l.kind = 'blocks' AND b.status <> '${LAST_STATUS}' AND b.closed_at IS NULL
+        AND t.closed_at IS NULL AND ${columnSql('t.status')} >= ${columnSql('b.status')}) AS open_blockers,
     (SELECT SUM(${LOGGED_EXPR}) FROM time_entries WHERE task_id = t.id) AS logged_minutes,
     EXISTS (SELECT 1 FROM time_entries WHERE task_id = t.id AND ended_at IS NULL AND minutes IS NULL) AS timer_running,
     (SELECT COUNT(*) FROM checklist_items WHERE task_id = t.id) AS checklist_total,
@@ -243,12 +246,19 @@ function toDto(row: TaskRow, cats: Map<number, CategoryRef>, nesting: Nesting) {
     /** The tasks above this one, from the top-level task down to its parent ([] for a top-level task). */
     ancestorIds: nesting.ancestorIds,
     /**
-     * This task's own sub-tasks ("total"); how many of those are complete for the phase it is in ("complete":
+     * This task's own sub-tasks, not counting closed ones ("total"); how many of those are complete for the phase it is in ("complete":
      * moved on to a later column than this task, or both in the last column, so the count starts again each
      * time this task moves on); how many are at Alpha Complete or later ("done", kept for older clients); and
      * its sub-tasks at every level ("all": theirs too, and so on).
      */
     subtasks: { complete: row.subtask_complete, done: row.subtask_done, total: row.subtask_total, all: nesting.all },
+    /**
+     * Set when the task was closed: it won't be done, but is kept. It keeps its status, so reopening puts it
+     * back in that column. Closed tasks are left out of lists unless asked for, and out of sub-task counts.
+     */
+    closed: row.closed_at ? { at: row.closed_at, reason: row.closed_reason } : null,
+    /** True when the task's epoch is closed. */
+    epochClosed: !!row.epoch_closed,
     categories,
     sortOrder: row.sort_order,
     createdBy: row.created_by,
@@ -301,7 +311,7 @@ function getTaskDetail(db: DB, id: number) {
   return {
     ...task,
     checklistItems: checklist,
-    links: getLinks(db, id, task.status),
+    links: getLinks(db, id, task.status, !!task.closed),
     ancestors: getAncestors(db, task.ancestorIds),
     children: getChildren(db, id, task.projectId),
     activity,
@@ -337,11 +347,11 @@ function parseLinkKind(raw: string | undefined): { kind: LinkKind; reverse: bool
   return found;
 }
 
-/** Task `id`'s links, read from its side; `status` is its own status, to tell which links hold a task up. */
-function getLinks(db: DB, id: number, status: string) {
+/** Task `id`'s links, read from its side; `status` and `closed` are its own, to tell which links hold a task up. */
+function getLinks(db: DB, id: number, status: string, closed: boolean) {
   const rows = db
     .prepare(
-      `SELECT l.id, l.kind, l.source_id AS sourceId, o.id AS otherId, o.number, p.key AS projectKey, o.title, o.status, o.type
+      `SELECT l.id, l.kind, l.source_id AS sourceId, o.id AS otherId, o.number, p.key AS projectKey, o.title, o.status, o.type, o.closed_at IS NOT NULL AS closed
        FROM task_links l JOIN tasks o ON o.id = CASE WHEN l.source_id = ? THEN l.target_id ELSE l.source_id END
        JOIN projects p ON p.id = o.project_id
        WHERE l.source_id = ? OR l.target_id = ?
@@ -357,6 +367,7 @@ function getLinks(db: DB, id: number, status: string) {
     title: string;
     status: string;
     type: string;
+    closed: number;
   }>;
   return rows.map((r) => {
     const outgoing = r.kind === 'relates' || r.sourceId === id;
@@ -370,7 +381,8 @@ function getLinks(db: DB, id: number, status: string) {
        * Whether this "blocks" link holds the blocked task up right now (see heldUpBy): on "blocked by", this
        * task waits for the other one; on "blocks", the other task waits for this one. Always false otherwise.
        */
-      blocking: r.kind === 'blocks' && (outgoing ? heldUpBy(r.status, status) : heldUpBy(status, r.status)),
+      blocking:
+        r.kind === 'blocks' && (outgoing ? !r.closed && heldUpBy(r.status, status, closed) : !closed && heldUpBy(status, r.status, !!r.closed)),
       task: {
         id: r.otherId,
         key: taskKey(r.projectKey, r.number),
@@ -378,6 +390,7 @@ function getLinks(db: DB, id: number, status: string) {
         status: r.status,
         statusLabel: statusLabel(r.status),
         type: r.type,
+        closed: !!r.closed,
       },
     };
   });
@@ -803,6 +816,46 @@ export function deleteTasks(db: DB, ids: number[], actor: string, opts: { withSu
   });
 }
 
+/** Longest note kept with a closed task or epoch. */
+export const CLOSE_REASON_MAX = 500;
+
+/**
+ * Closes tasks that won't be done but should be kept, with an optional reason; with `withSubtasks`, their
+ * sub-tasks at every level too. Tasks already closed are left as they are. Returns the ids that changed.
+ */
+export function closeTasks(db: DB, ids: number[], actor: string, opts: { reason?: string; withSubtasks?: boolean } = {}): number[] {
+  const reason = (opts.reason ?? '').trim().slice(0, CLOSE_REASON_MAX);
+  return tx(db, () => {
+    const all = new Set(ids);
+    if (opts.withSubtasks) for (const id of ids) for (const d of descendantsOf(db, id)) all.add(d.id);
+    const close = db.prepare('UPDATE tasks SET closed_at = ?, closed_reason = ?, updated_at = ? WHERE id = ? AND closed_at IS NULL');
+    const now = nowIso();
+    const changed: number[] = [];
+    for (const id of all) {
+      if (!close.run(now, reason, now, id).changes) continue;
+      logActivity(db, id, actor, 'closed', reason ? `Closed: ${reason}` : 'Closed');
+      changed.push(id);
+    }
+    return changed;
+  });
+}
+
+/** Reopens closed tasks (they go back to the column they were in); with `withSubtasks`, closed sub-tasks too. */
+export function reopenTasks(db: DB, ids: number[], actor: string, opts: { withSubtasks?: boolean } = {}): number[] {
+  return tx(db, () => {
+    const all = new Set(ids);
+    if (opts.withSubtasks) for (const id of ids) for (const d of descendantsOf(db, id)) all.add(d.id);
+    const open = db.prepare("UPDATE tasks SET closed_at = NULL, closed_reason = '', updated_at = ? WHERE id = ? AND closed_at IS NOT NULL");
+    const changed: number[] = [];
+    for (const id of all) {
+      if (!open.run(nowIso(), id).changes) continue;
+      logActivity(db, id, actor, 'reopened', 'Reopened');
+      changed.push(id);
+    }
+    return changed;
+  });
+}
+
 // ---- Tasks from templates (templates.ts stores them) ----------------------------
 
 export interface Template {
@@ -969,7 +1022,7 @@ const BULK_FIELDS = ['type', 'status', 'priority', 'epochId', 'folderId', 'estim
 export const BULK_MAX = 500;
 
 interface BulkBody {
-  action: 'update' | 'move' | 'categories' | 'delete';
+  action: 'update' | 'move' | 'categories' | 'delete' | 'close' | 'reopen';
   ids: Array<string | number>;
   /** update: the fields to set on every task (BULK_FIELDS). */
   set?: Record<string, unknown>;
@@ -979,8 +1032,10 @@ interface BulkBody {
   /** categories: names or ids to add to and remove from every task. */
   add?: Array<string | number>;
   remove?: Array<string | number>;
-  /** delete: their sub-tasks too, at every level (else those move up to the nearest task that stays). */
+  /** delete, close, reopen: their sub-tasks too, at every level (delete: else those move up to the nearest task that stays). */
   withSubtasks?: boolean;
+  /** close: an optional note kept with each task. */
+  reason?: string;
 }
 
 const refList = { type: 'array', maxItems: 200, items: { type: ['string', 'integer'], maxLength: 100 } };
@@ -988,7 +1043,7 @@ const bulkSchema = {
   type: 'object',
   required: ['action', 'ids'],
   properties: {
-    action: { type: 'string', enum: ['update', 'move', 'categories', 'delete'] },
+    action: { type: 'string', enum: ['update', 'move', 'categories', 'delete', 'close', 'reopen'] },
     ids: { type: 'array', minItems: 1, maxItems: BULK_MAX, items: { type: ['string', 'integer'], maxLength: 40 } },
     set: { type: 'object', properties: Object.fromEntries(BULK_FIELDS.map((k) => [k, taskBodyProps[k]])) },
     status: { type: 'string' },
@@ -996,6 +1051,7 @@ const bulkSchema = {
     add: refList,
     remove: refList,
     withSubtasks: { type: 'boolean' },
+    reason: { type: 'string', maxLength: CLOSE_REASON_MAX },
   },
 };
 
@@ -1013,6 +1069,11 @@ interface ListQuery {
   limit?: number;
   /** "1" leaves out descriptions (the board and list never show them; saves re-downloading every task's markdown). */
   summary?: string;
+  /**
+   * Closed tasks are left out unless this is "include" (with the others) or "only". A search for a task's own
+   * key or number finds it even when it is closed.
+   */
+  closed?: string;
 }
 
 export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -1049,6 +1110,7 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
     const where: string[] = ['t.project_id = ?'];
     const params: Array<string | number> = [project.id];
     let prefix = '';
+    let exact: number | null = null;
 
     // Search: words in the title or description. A key of this project (APP-12) or a task number (12, #12) also
     // finds that task, whose own text seldom contains its key, next to the tasks that mention it.
@@ -1063,6 +1125,7 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
       if (num) {
         where.push(`(t.number = ? OR ${text})`);
         params.push(Number(num), like, like);
+        exact = Number(num);
       } else {
         where.push(text);
         params.push(like, like);
@@ -1109,6 +1172,16 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
       else {
         where.push('t.parent_id = ?');
         params.push(access.task(req, q.parent).id);
+      }
+    }
+    const closed = (q.closed ?? '').trim().toLowerCase();
+    if (closed && !['include', 'only', 'exclude'].includes(closed)) throw badRequest('closed must be include, only or exclude');
+    if (closed === 'only') where.push('t.closed_at IS NOT NULL');
+    else if (closed !== 'include') {
+      if (exact === null) where.push('t.closed_at IS NULL');
+      else {
+        where.push('(t.closed_at IS NULL OR t.number = ?)');
+        params.push(exact);
       }
     }
     const limit = Math.min(Math.max(Number(q.limit) || 1000, 1), 5000);
@@ -1247,6 +1320,35 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
     return { ok: true, deleted: deleted.length };
   });
 
+  // Close: the task won't be done but is kept (hidden from the board and lists unless asked for). Its sub-tasks
+  // are closed too with withSubtasks. Reopen puts it back in the column it was in.
+  const closeBody = {
+    type: ['object', 'null'],
+    properties: { reason: { type: 'string', maxLength: CLOSE_REASON_MAX }, withSubtasks: { type: 'boolean' } },
+  };
+  app.post<{ Params: { id: string }; Body: { reason?: string; withSubtasks?: boolean } | null }>(
+    '/api/v1/tasks/:id/close',
+    { schema: { body: closeBody } },
+    async (req) => {
+      const { actor } = requireAuth(req);
+      const { id } = access.task(req, req.params.id);
+      const ids = closeTasks(db, [id], actor, { reason: req.body?.reason, withSubtasks: req.body?.withSubtasks });
+      changedWithParents(ids.length ? ids : [id], actor);
+      return { ...getTask(db, id), closedCount: ids.length };
+    },
+  );
+  app.post<{ Params: { id: string }; Body: { withSubtasks?: boolean } | null }>(
+    '/api/v1/tasks/:id/reopen',
+    { schema: { body: { type: ['object', 'null'], properties: { withSubtasks: { type: 'boolean' } } } } },
+    async (req) => {
+      const { actor } = requireAuth(req);
+      const { id } = access.task(req, req.params.id);
+      const ids = reopenTasks(db, [id], actor, { withSubtasks: req.body?.withSubtasks });
+      changedWithParents(ids.length ? ids : [id], actor);
+      return { ...getTask(db, id), reopenedCount: ids.length };
+    },
+  );
+
   // ---- Bulk actions on several tasks of one project ------------------------------
   // All or nothing: every reference is checked first, and the changes run in one transaction.
 
@@ -1266,6 +1368,13 @@ export function registerTaskRoutes(app: FastifyInstance, ctx: AppContext): void 
     if (b.action === 'delete') {
       const { deleted } = deleteTasks(db, ids, actor, { withSubtasks: b.withSubtasks ?? false });
       return done({ ok: true, deleted: deleted.length });
+    }
+    if (b.action === 'close' || b.action === 'reopen') {
+      const changedIds =
+        b.action === 'close'
+          ? closeTasks(db, ids, actor, { reason: b.reason, withSubtasks: b.withSubtasks })
+          : reopenTasks(db, ids, actor, { withSubtasks: b.withSubtasks });
+      return done({ ok: true, changed: changedIds.length, tasks: ids.map((id) => getTask(db, id)) });
     }
     if (b.action === 'update') {
       const given = Object.keys(b.set ?? {});

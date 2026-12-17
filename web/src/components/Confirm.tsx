@@ -20,12 +20,18 @@ export interface ConfirmOptions {
   typeToConfirm?: string;
   /** An extra choice shown as a checkbox, unticked by default ("Also delete its 3 sub-tasks"). */
   checkbox?: string;
+  /** Ticks the checkbox to begin with. */
+  checkboxDefault?: boolean;
+  /** An optional line of text to fill in (the answer's `text`), e.g. a reason. It gets the focus. */
+  input?: { label: string; placeholder?: string; maxLength?: number };
 }
 
 export interface ConfirmAnswer {
   ok: boolean;
   /** Whether the `checkbox` was ticked. */
   checked: boolean;
+  /** What was typed in the `input`, trimmed ('' without one). */
+  text: string;
 }
 
 interface Pending extends ConfirmOptions {
@@ -54,15 +60,15 @@ function settle(id: number, answer: ConfirmAnswer) {
   item.resolve(answer);
 }
 
-/** Asks first. Resolves to true only if the user confirmed; with `checkbox`, to the full answer. */
-export function askConfirm(options: ConfirmOptions & { checkbox: string }): Promise<ConfirmAnswer>;
+/** Asks first. Resolves to true only if the user confirmed; with `checkbox` or `input`, to the full answer. */
+export function askConfirm(options: ConfirmOptions & ({ checkbox: string } | { input: NonNullable<ConfirmOptions['input']> })): Promise<ConfirmAnswer>;
 export function askConfirm(options: ConfirmOptions): Promise<boolean>;
 export function askConfirm(options: ConfirmOptions): Promise<boolean | ConfirmAnswer> {
   const answer = new Promise<ConfirmAnswer>((resolve) => {
     queue = [...queue, { ...options, id: nextId++, resolve }];
     notify();
   });
-  return options.checkbox ? answer : answer.then((a) => a.ok);
+  return options.checkbox || options.input ? answer : answer.then((a) => a.ok);
 }
 
 /** Shows the questions askConfirm asks. Mounted once, at the root of the app. */
@@ -78,28 +84,37 @@ export function ConfirmHost() {
 }
 
 function ConfirmDialog({ pending, onAnswer }: { pending: Pending; onAnswer: (answer: ConfirmAnswer) => void }) {
-  const { title, body, confirmLabel = 'Delete', danger = true, typeToConfirm, checkbox } = pending;
+  const { title, body, confirmLabel = 'Delete', danger = true, typeToConfirm, checkbox, checkboxDefault = false, input } = pending;
   const [typed, setTyped] = useState('');
-  const [checked, setChecked] = useState(false);
+  const [checked, setChecked] = useState(checkboxDefault);
+  const [text, setText] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const typeRef = useRef<HTMLInputElement>(null);
   const locked = typeToConfirm !== undefined && typed.trim().toLowerCase() !== typeToConfirm.trim().toLowerCase();
 
   // Runs after the Sheet has focused itself: start on Cancel, or in the box to type in.
   useEffect(() => {
-    (typeToConfirm !== undefined ? typeRef.current : cancelRef.current)?.focus({ preventScroll: true });
-  }, [typeToConfirm]);
+    (typeToConfirm !== undefined ? typeRef.current : input ? inputRef.current : cancelRef.current)?.focus({ preventScroll: true });
+  }, [typeToConfirm, input]);
+  const answer = (ok: boolean) => onAnswer({ ok, checked, text: text.trim() });
 
   return (
-    <Sheet title={title} variant="center" onClose={() => onAnswer({ ok: false, checked })}>
+    <Sheet title={title} variant="center" onClose={() => answer(false)}>
       <form
         className="stack"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!locked) onAnswer({ ok: true, checked });
+          if (!locked) answer(true);
         }}
       >
         {body && <div className="confirm-body">{body}</div>}
+        {input && (
+          <label className="field">
+            <span>{input.label}</span>
+            <input ref={inputRef} value={text} onChange={(e) => setText(e.target.value)} placeholder={input.placeholder} maxLength={input.maxLength} />
+          </label>
+        )}
         {checkbox && (
           <label className="row nowrap small">
             <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> {checkbox}
@@ -121,7 +136,7 @@ function ConfirmDialog({ pending, onAnswer }: { pending: Pending; onAnswer: (ans
           </label>
         )}
         <div className="confirm-actions">
-          <button ref={cancelRef} type="button" className="btn" onClick={() => onAnswer({ ok: false, checked })}>
+          <button ref={cancelRef} type="button" className="btn" onClick={() => answer(false)}>
             Cancel
           </button>
           <button type="submit" className={danger ? 'btn btn-danger-solid' : 'btn btn-primary'} disabled={locked}>

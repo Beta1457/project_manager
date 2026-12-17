@@ -2509,3 +2509,68 @@ test('hardening: on-request backups keep their own history, timers stay in a tok
   assert.match(shown.body, /<\/script><\/BODY><\/html>$/, 'script before the last </body>');
   assert.ok(shown.body.includes('</body > in text'), 'the earlier one is left alone');
 });
+
+test('closing: tasks and epochs are kept but hidden, reopen puts them back, sub-tasks and epoch tasks on request', async () => {
+  const keysOf = async (q: string) => ((await call('GET', `/api/v1/tasks?${q}`)).body.tasks as Json[]).map((t) => t.key).sort();
+  const epoch = (await call('POST', '/api/v1/epochs', { name: 'Cut feature' })).body;
+  const parent = (await call('POST', '/api/v1/tasks', { title: 'Grappling hook', status: 'In Progress', epochId: epoch.id })).body;
+  const kid1 = (await call('POST', '/api/v1/tasks', { title: 'Hook rope', parent: parent.key, epochId: epoch.id })).body;
+  const kid2 = (await call('POST', '/api/v1/tasks', { title: 'Hook sound', parent: parent.key, epochId: epoch.id })).body;
+  const blocked = (await call('POST', '/api/v1/tasks', { title: 'Hook tutorial', status: 'In Progress' })).body;
+  assert.equal((await call('POST', `/api/v1/tasks/${kid2.key}/links`, { task: blocked.key, kind: 'blocks' })).status, 201);
+  assert.equal((await call('GET', `/api/v1/tasks/${blocked.key}`)).body.openBlockers, 1);
+
+  // Closing one sub-task: kept, hidden, out of its parent's counts, and it no longer blocks anything.
+  const c = await call('POST', `/api/v1/tasks/${kid2.key}/close`, { reason: 'Not needed' });
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  assert.equal(c.body.closed.reason, 'Not needed');
+  assert.equal(c.body.status, 'open', 'it keeps its column');
+  assert.ok(!(await keysOf('q=Hook')).includes(kid2.key), 'hidden by default');
+  assert.ok((await keysOf('q=Hook&closed=include')).includes(kid2.key));
+  assert.deepEqual(await keysOf('closed=only'), [kid2.key]);
+  assert.deepEqual(await keysOf(`q=${kid2.key}`), [kid2.key], 'its own key still finds it');
+  assert.equal((await call('GET', `/api/v1/tasks/${parent.key}`)).body.subtasks.total, 1);
+  assert.equal((await call('GET', `/api/v1/tasks/${blocked.key}`)).body.openBlockers, 0);
+  const detail = (await call('GET', `/api/v1/tasks/${kid2.key}`)).body;
+  assert.equal(detail.activity[0].kind, 'closed');
+  assert.equal(detail.links[0].blocking, false);
+  assert.equal((await call('POST', `/api/v1/tasks/${kid2.key}/close`, {})).body.closedCount, 0, 'closing twice changes nothing');
+
+  // Reopen: back in its column, counted and blocking again.
+  const r = await call('POST', `/api/v1/tasks/${kid2.key}/reopen`, {});
+  assert.equal(r.body.closed, null);
+  assert.equal(r.body.reopenedCount, 1);
+  assert.equal((await call('GET', `/api/v1/tasks/${blocked.key}`)).body.openBlockers, 1);
+
+  // A parent with its sub-tasks.
+  const p = await call('POST', `/api/v1/tasks/${parent.key}/close`, { withSubtasks: true });
+  assert.equal(p.body.closedCount, 3);
+  assert.deepEqual(await keysOf('closed=only'), [parent.key, kid1.key, kid2.key].sort());
+  assert.equal((await call('POST', `/api/v1/tasks/${parent.key}/reopen`, { withSubtasks: true })).body.reopenedCount, 3);
+
+  // An epoch: hidden from the list; its tasks stay open unless asked for.
+  const e1 = await call('POST', `/api/v1/epochs/${epoch.id}/close`, { reason: 'Cut from scope' });
+  assert.equal(e1.body.closed.reason, 'Cut from scope');
+  assert.equal(e1.body.closedTaskCount, 0);
+  assert.ok(!((await call('GET', '/api/v1/epochs')).body.epochs as Json[]).some((x) => x.id === epoch.id));
+  assert.ok(((await call('GET', '/api/v1/epochs?closed=include')).body.epochs as Json[]).some((x) => x.id === epoch.id));
+  assert.equal((await call('GET', `/api/v1/tasks/${parent.key}`)).body.epochClosed, true);
+  assert.equal((await call('GET', '/api/v1/epochs?closed=nope')).status, 400);
+  await call('POST', `/api/v1/epochs/${epoch.id}/reopen`, {});
+  const e2 = await call('POST', `/api/v1/epochs/${epoch.id}/close`, { reason: 'Cut from scope', withTasks: true });
+  assert.equal(e2.body.closedTaskCount, 3);
+  assert.equal(e2.body.total, 0, 'closed tasks are not counted');
+  assert.equal(e2.body.closedTasks, 3);
+  assert.equal((await call('GET', `/api/v1/tasks/${kid1.key}`)).body.closed.reason, 'Cut from scope');
+  const tree = (await call('GET', '/api/v1/tree')).body;
+  assert.equal((tree.epochs as Json[]).find((x) => x.id === epoch.id)!.closed, true);
+  assert.equal((tree.tasks as Json[]).find((x) => x.id === kid1.id)!.closed, true);
+  const e3 = await call('POST', `/api/v1/epochs/${epoch.id}/reopen`, { withTasks: true });
+  assert.equal(e3.body.closed, null);
+  assert.equal(e3.body.reopenedTaskCount, 3);
+
+  // Several at once.
+  const bulk = await call('POST', '/api/v1/tasks/bulk', { action: 'close', ids: [kid1.key, blocked.key], reason: 'Duplicate' });
+  assert.equal(bulk.body.changed, 2);
+  assert.equal((await call('POST', '/api/v1/tasks/bulk', { action: 'reopen', ids: [kid1.key, blocked.key] })).body.changed, 2);
+});

@@ -46,6 +46,8 @@ export type ActionId =
   | 'move'
   | 'rename'
   | 'color'
+  | 'close'
+  | 'reopen'
   | 'delete';
 
 export interface ActionContext {
@@ -357,7 +359,8 @@ export function explorerActions(target: Target, ctx: ActionContext): Node[] {
     }
     case 'folder':
       return [newMenu(true), toggle, select, SEP, ...clipboard(true), SEP, ...manage(color('Colour…'))];
-    case 'epoch':
+    case 'epoch': {
+      const closed = tree.epochs.find((e) => e.id === target.id)?.closed;
       return [
         action('open', 'Open'),
         action('new-task', 'New task in this epoch…', { icon: ICONS.task }),
@@ -367,14 +370,15 @@ export function explorerActions(target: Target, ctx: ActionContext): Node[] {
         SEP,
         ...clipboard(true),
         SEP,
-        ...manage(),
+        ...manage(closed ? action('reopen', 'Reopen') : action('close', 'Close…')),
       ];
+    }
     case 'task': {
       const t = tree.tasks.find((x) => x.id === target.id);
       // A task on the deepest level sub-tasks can go to can't have sub-tasks of its own.
       const roomBelow = ctx.maxSubtaskDepth === undefined || levelOf(tree, target.id) < ctx.maxSubtaskDepth;
       const subtask = t && roomBelow ? [action('add-subtask', 'Add sub-task…', { icon: ICONS.task })] : [];
-      return [action('open', 'Open'), ...subtask, select, SEP, ...clipboard(false), SEP, ...manage()];
+      return [action('open', 'Open'), ...subtask, select, SEP, ...clipboard(false), SEP, ...manage(t?.closed ? action('reopen', 'Reopen') : action('close', 'Close…'))];
     }
     case 'file': {
       const f = tree.files.find((x) => x.id === target.id);

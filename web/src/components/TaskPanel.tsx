@@ -17,6 +17,7 @@ import { TimePanel } from './TimePanel';
 import { MarkdownEditor } from './MarkdownEditor';
 import { TaskSearch } from './TaskSearch';
 import { SaveAsTemplate } from './Templates';
+import { useClosing } from '../closing';
 
 const K = ['tasks'];
 
@@ -66,6 +67,7 @@ export const TaskPanel = memo(function TaskPanel() {
               <span className="hide-mobile">Save as template</span>
               <span className="hide-desktop">Template</span>
             </button>
+            <CloseButton task={task} />
             <DeleteButton task={task} onDone={panel.close} />
           </>
         )
@@ -84,6 +86,20 @@ export const TaskPanel = memo(function TaskPanel() {
     </>
   );
 });
+
+/** Close (keep, but hide) or reopen. */
+function CloseButton({ task }: { task: TaskDetail }) {
+  const { closeTask, reopenTask } = useClosing();
+  return task.closed ? (
+    <button className="btn btn-ghost btn-sm" onClick={() => void reopenTask(task)} title="Put it back on the board, in its column">
+      Reopen
+    </button>
+  ) : (
+    <button className="btn btn-ghost btn-sm" onClick={() => void closeTask(task)} title="Won't be done, but keep it: hides it from the board and lists">
+      Close
+    </button>
+  );
+}
 
 function DeleteButton({ task, onDone }: { task: TaskDetail; onDone: () => void }) {
   const mutate = useMutate();
@@ -122,6 +138,21 @@ function DeleteButton({ task, onDone }: { task: TaskDetail; onDone: () => void }
     >
       Delete
     </button>
+  );
+}
+
+function ClosedBanner({ task }: { task: TaskDetail }) {
+  const { reopenTask } = useClosing();
+  if (!task.closed) return null;
+  return (
+    <div className="closed-banner row nowrap">
+      <span className="grow">
+        <strong>Closed</strong> {timeAgo(task.closed.at)}
+        {task.closed.reason && <> · {task.closed.reason}</>}
+        <span className="muted"> · hidden from the board and lists</span>
+      </span>
+      <button className="btn btn-sm" onClick={() => void reopenTask(task)}>Reopen</button>
+    </div>
   );
 }
 
@@ -222,6 +253,7 @@ function TaskBody({ task }: { task: TaskDetail }) {
 
   return (
     <div className="stack">
+      {task.closed && <ClosedBanner task={task} />}
       <input
         className="title-input"
         value={title}
@@ -275,6 +307,10 @@ function TaskBody({ task }: { task: TaskDetail }) {
               {epochs.map((e) => (
                 <option key={e.id} value={`e:${e.id}`}>◆ {e.name}</option>
               ))}
+              {/* Closed epochs aren't offered, but the one this task is in still shows. */}
+              {task.epochId !== null && !epochs.some((e) => e.id === task.epochId) && (
+                <option value={`e:${task.epochId}`}>◆ {task.epochName}{task.epochClosed ? ' (closed)' : ''}</option>
+              )}
             </optgroup>
             <optgroup label="Folders">
               {folders.map((f) => (
@@ -385,7 +421,7 @@ function TaskBody({ task }: { task: TaskDetail }) {
                   <strong>{a.actor}</strong> · {a.kind} · {timeAgo(a.createdAt)}
                 </div>
                 {/* Notes are markdown; link and sub-task entries go through it too so their task keys are clickable. */}
-                <div className="msg">{a.kind === 'comment' || a.kind === 'link' || a.kind === 'subtask' ? <Markdown text={a.message} /> : a.message}</div>
+                <div className="msg">{a.kind === 'comment' || a.kind === 'link' || a.kind === 'subtask' || a.kind === 'closed' ? <Markdown text={a.message} /> : a.message}</div>
               </div>
             ))}
           </div>
@@ -512,10 +548,11 @@ function SubtasksSection({ task }: { task: TaskDetail }) {
       {task.children.map((c) => {
         const statusColor = colors.status(c.status);
         return (
-          <div key={c.id} className="link-row subtask-row">
+          <div key={c.id} className={cx('link-row subtask-row', c.closed && 'closed')}>
             <a className="grow ellipsis" href={`?task=${c.id}`} onClick={(e) => open(e, c.id)}>
               <span className="key">{c.key}</span> {c.title}
             </a>
+            {c.closed && <span className="closed-chip" title={c.closed.reason || undefined}>Closed</span>}
             {c.subtasks.total > 0 && (
               <span className="tiny muted subtask-count" title={`${plural(c.subtasks.total, 'sub-task')} of its own, ${c.subtasks.complete} complete`}>
                 {plural(c.subtasks.total, 'sub-task')}
@@ -632,6 +669,7 @@ function LinksSection({ task }: { task: TaskDetail }) {
           <a className="grow ellipsis" href={`?task=${l.task.id}`} onClick={(e) => open(e, l.task.id)}>
             <span className="key">{l.task.key}</span> {l.task.title}
           </a>
+          {l.task.closed && <span className="closed-chip">Closed</span>}
           <StatusPill status={l.task.status} label={l.task.statusLabel} />
           <button
             className="btn btn-ghost btn-sm"

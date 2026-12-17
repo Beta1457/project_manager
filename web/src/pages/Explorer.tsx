@@ -23,6 +23,7 @@ import { cx, errorMessage, formatBytes, formatMinutes, joinAnd, plural, subtaskD
 import { Spinner } from '../components/Bits';
 import { folderPath } from '../components/Filters';
 import { PageHeader } from '../components/Layout';
+import { useClosing } from '../closing';
 import { useOpenFile, useOpenTask } from '../dock/context';
 import { QuickAdd } from '../components/QuickAdd';
 import { askConfirm, type ConfirmOptions } from '../components/Confirm';
@@ -176,7 +177,8 @@ export function ExplorerPage() {
   const { data: tree, isLoading } = useTree();
   const { project } = useProject();
   const templates = useTemplates().data ?? [];
-  const epochs = useEpochs().data;
+  const epochs = useEpochs(true).data;
+  const { closeTask, reopenTask, closeEpoch, reopenEpoch } = useClosing();
   const maxSubtaskDepth = useMeta().data?.maxSubtaskDepth;
   const colors = useColors();
   const mutate = useMutate();
@@ -220,9 +222,24 @@ export function ExplorerPage() {
     return () => document.removeEventListener('pointerdown', onPointer, true);
   }, []);
 
+  // Closed tasks and epochs are hidden unless "Show closed" is on. A closed epoch that still has open tasks stays,
+  // so they don't vanish with it.
+  const [showClosed, setShowClosed] = useState(false);
+  const closedCount = useMemo(() => (tree ? tree.tasks.filter((t) => t.closed).length + tree.epochs.filter((e) => e.closed).length : 0), [tree]);
+  const shownTree = useMemo(
+    () =>
+      tree && !showClosed
+        ? {
+            ...tree,
+            tasks: tree.tasks.filter((t) => !t.closed),
+            epochs: tree.epochs.filter((e) => !e.closed || tree.tasks.some((t) => t.epochId === e.id && !t.closed)),
+          }
+        : tree,
+    [tree, showClosed],
+  );
   // The rows as shown, and the selection over them (in that order: Shift picks a range as you see it).
-  const rows = useMemo(() => (tree ? flattenTree(tree, expanded) : []), [tree, expanded]);
-  const inbox = useMemo(() => (tree ? inboxRows(tree) : []), [tree]);
+  const rows = useMemo(() => (shownTree ? flattenTree(shownTree, expanded) : []), [shownTree, expanded]);
+  const inbox = useMemo(() => (shownTree ? inboxRows(shownTree) : []), [shownTree]);
   const itemRows = useMemo(() => [...rows, ...inbox].filter((r): r is Extract<TreeRow, { type: 'item' }> => r.type === 'item'), [rows, inbox]);
   const orderedKeys = useMemo(() => itemRows.map((r) => r.key), [itemRows]);
   const itemByKey = useMemo(() => new Map(itemRows.map((r) => [r.key, r.item])), [itemRows]);
@@ -714,6 +731,22 @@ export function ExplorerPage() {
         return window.location.assign(`/api/v1/files/${item.id}/content?download=1`);
       case 'rename':
         return void rename(item);
+      case 'close':
+      case 'reopen': {
+        if (item.kind === 'task') {
+          const t = tree.tasks.find((x) => x.id === item.id);
+          if (!t) return;
+          const all = tasksBelow(tree.tasks, [t.id]).size;
+          return void (id === 'close' ? closeTask({ ...t, subtasks: { complete: 0, done: 0, total: all, all } }) : reopenTask(t));
+        }
+        if (item.kind === 'epoch') {
+          const e = tree.epochs.find((x) => x.id === item.id);
+          if (!e) return;
+          const closedTasks = tree.tasks.filter((t) => t.epochId === e.id && t.closed).length;
+          return void (id === 'close' ? closeEpoch(e) : reopenEpoch({ ...e, closedTasks }));
+        }
+        return;
+      }
     }
   };
 
@@ -803,15 +836,15 @@ export function ExplorerPage() {
       case 'epoch': {
         const e = lookups.epochs.get(item.id);
         return (
-          <Row key={key} {...props} twisty={row.open ? '▾' : '▸'} onTwisty={() => toggle(key)} droppableId={`drop-epoch-${item.id}`}
-            icon={<span style={{ color: e?.color }}>◆</span>} extra={<span className="tiny muted">{e?.shipped}/{e?.total}</span>} />
+          <Row key={key} {...props} twisty={row.open ? '▾' : '▸'} onTwisty={() => toggle(key)} droppableId={`drop-epoch-${item.id}`} closed={e?.closed}
+            icon={<span style={{ color: e?.color }}>◆</span>} extra={<span className="tiny muted">{e?.closed ? 'Closed · ' : ''}{e?.shipped}/{e?.total}</span>} />
         );
       }
       case 'task': {
         const t = lookups.tasks.get(item.id);
         return (
-          <Row key={key} {...props} icon={<span className="dot" style={{ background: t ? colors.status(t.status) : undefined }} />}
-            extra={<span className="key">{t?.key}</span>} />
+          <Row key={key} {...props} icon={<span className="dot" style={{ background: t ? colors.status(t.status) : undefined }} />} closed={t?.closed}
+            extra={<span className="key">{t?.closed ? 'Closed · ' : ''}{t?.key}</span>} />
         );
       }
       case 'file': {
@@ -829,6 +862,11 @@ export function ExplorerPage() {
   return (
     <>
       <PageHeader title="Explorer">
+        {closedCount > 0 && (
+          <label className="row nowrap small">
+            <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show closed
+          </label>
+        )}
         <button type="button" className={cx('btn btn-sm select-toggle', selection.mode && 'on')} aria-pressed={selection.mode}
           title={`Pick several items, to move, copy or delete them at once (or ${SHORTCUTS.select} them)`}
           onClick={() => (selection.mode ? selection.clear() : selection.setMode(true))}>
@@ -1016,8 +1054,10 @@ function RootRow({ events, children }: { events: RowEvents; children: ReactNode 
   );
 }
 
-function Row({ item, depth, twisty, onTwisty, droppableId, events, dragging, cut, selected, icon, extra }: {
+function Row({ item, depth, twisty, onTwisty, droppableId, events, dragging, cut, selected, icon, extra, closed }: {
   item: Item; depth: number; twisty?: string; onTwisty?: () => void; droppableId?: string;
+  /** A closed task or epoch (shown only with "Show closed", or an epoch that still has open tasks). */
+  closed?: boolean;
   events: RowEvents;
   /** The rows being dragged. */
   dragging: ReadonlySet<string> | null;
@@ -1032,7 +1072,7 @@ function Row({ item, depth, twisty, onTwisty, droppableId, events, dragging, cut
   return (
     <div
       ref={drop.setNodeRef}
-      className={cx('tree-row', drop.isOver && !isSelf && 'drop-over', isSelf && 'dragging', cut && 'cut', selected && 'selected')}
+      className={cx('tree-row', drop.isOver && !isSelf && 'drop-over', isSelf && 'dragging', cut && 'cut', selected && 'selected', closed && 'closed')}
       data-row={key}
       onClick={(e) => events.click(e, item)}
       // Shift+click picks a range: don't let the browser select text as well.

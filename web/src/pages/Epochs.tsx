@@ -4,7 +4,7 @@ import { api, V1 } from '../api';
 import { useEpoch, useEpochs, useFolders } from '../hooks';
 import { useMutate } from '../mutate';
 import type { Epoch, Folder } from '../types';
-import { formatMinutes, plural } from '../util';
+import { formatMinutes, plural, timeAgo } from '../util';
 import { askConfirm, type ConfirmOptions } from '../components/Confirm';
 import { Markdown, ProgressBar, Spinner } from '../components/Bits';
 import { FilterBar, folderPath } from '../components/Filters';
@@ -13,28 +13,40 @@ import { Sheet } from '../components/Sheet';
 import { TimePanel } from '../components/TimePanel';
 import { MarkdownEditor } from '../components/MarkdownEditor';
 import { BoardView } from './Board';
+import { useClosing } from '../closing';
 
 export function EpochsPage() {
-  const { data: epochs, isLoading } = useEpochs();
+  const { data: all, isLoading } = useEpochs(true);
   const folders = useFolders().data ?? [];
   const [editing, setEditing] = useState<Epoch | 'new' | null>(null);
+  const [showClosed, setShowClosed] = useState(false);
+  const closedCount = all?.filter((e) => e.closed).length ?? 0;
+  const epochs = showClosed ? all : all?.filter((e) => !e.closed);
 
   return (
     <>
       <PageHeader title="Epochs">
+        {closedCount > 0 && (
+          <label className="row nowrap small">
+            <input type="checkbox" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} /> Show closed ({closedCount})
+          </label>
+        )}
         <button className="btn btn-primary btn-sm" onClick={() => setEditing('new')}>+ Epoch</button>
       </PageHeader>
       <div className="content">
         {isLoading ? (
           <Spinner />
         ) : !epochs?.length ? (
-          <div className="empty">No epochs yet. Epochs group related tasks — e.g. “Version 1.0” or “Sign-up flow”.</div>
+          <div className="empty">
+            {closedCount ? 'No open epochs. Tick “Show closed” to see the closed ones.' : 'No epochs yet. Epochs group related tasks — e.g. “Version 1.0” or “Sign-up flow”.'}
+          </div>
         ) : (
           <div className="epoch-grid">
             {epochs.map((e) => (
-              <Link key={e.id} to={`/epochs/${e.id}`} className="card epoch-card" style={{ borderTopColor: e.color }}>
+              <Link key={e.id} to={`/epochs/${e.id}`} className={`card epoch-card${e.closed ? ' closed' : ''}`} style={{ borderTopColor: e.color }}>
                 <div className="row nowrap">
                   <h3 className="grow ellipsis">{e.name}</h3>
+                  {e.closed && <span className="closed-chip" title={e.closed.reason || undefined}>Closed</span>}
                   <span className="small muted">{e.shipped}/{e.total} shipped</span>
                 </div>
                 <ProgressBar counts={e.counts} total={e.total} />
@@ -58,6 +70,7 @@ export function EpochDetailPage() {
   const { data: epoch, error } = useEpoch(id);
   const [editing, setEditing] = useState(false);
   const [view, setView] = useState<'board' | 'overview'>('board');
+  const { closeEpoch, reopenEpoch } = useClosing();
   const scope = useMemo(() => ({ epoch: String(id) }), [id]);
 
   if (error) return <div className="empty">{(error as Error).message} <Link to="/epochs">Back</Link></div>;
@@ -66,10 +79,27 @@ export function EpochDetailPage() {
   return (
     <>
       <PageHeader title={<span><Link to="/epochs" className="muted">Epochs</Link> / {epoch.name}</span>}>
+        {epoch.closed ? (
+          <button className="btn btn-sm" onClick={() => void reopenEpoch(epoch)}>Reopen</button>
+        ) : (
+          <button className="btn btn-sm" onClick={() => void closeEpoch(epoch)} title="Won't be done, but keep it: hides it from the epoch list and pickers">
+            Close
+          </button>
+        )}
         <button className="btn btn-sm" onClick={() => setEditing(true)}>Edit</button>
       </PageHeader>
       <div className="content flush">
         <div className="filterbar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+          {epoch.closed && (
+            <div className="closed-banner row nowrap">
+              <span className="grow">
+                <strong>Closed</strong> {timeAgo(epoch.closed.at)}
+                {epoch.closed.reason && <> · {epoch.closed.reason}</>}
+                {epoch.closedTasks > 0 && <span className="muted"> · {plural(epoch.closedTasks, 'closed task')} (Filters → Show closed tasks)</span>}
+              </span>
+              <button className="btn btn-sm" onClick={() => void reopenEpoch(epoch)}>Reopen</button>
+            </div>
+          )}
           <div className="row nowrap">
             <span className="dot" style={{ background: epoch.color, width: 14, height: 14 }} />
             <div className="grow"><ProgressBar counts={epoch.counts} total={epoch.total} /></div>
@@ -119,9 +149,10 @@ const fmtEstimate = (m: number | null) => (!m ? '' : m >= 60 ? `${Math.floor(m /
  * `loggedDirectMinutes` (not known yet) the text covers that case anyway.
  */
 export function epochDeleteQuestion(
-  epoch: { name: string; total: number; folderId: number | null; loggedDirectMinutes?: number },
+  epoch: { name: string; total: number; closedTasks?: number; folderId: number | null; loggedDirectMinutes?: number },
   folders: Folder[],
 ): ConfirmOptions {
+  const tasks = epoch.total + (epoch.closedTasks ?? 0);
   const dest = epoch.folderId === null ? 'the Inbox (unfiled tasks)' : `the folder "${folderPath(folders, epoch.folderId)}"`;
   const direct =
     epoch.loggedDirectMinutes === undefined
@@ -133,7 +164,7 @@ export function epochDeleteQuestion(
     title: 'Delete epoch?',
     body: [
       `"${epoch.name}" will be deleted.`,
-      epoch.total ? `Its ${plural(epoch.total, 'task')} and their logged time are kept and move to ${dest}.` : '',
+      tasks ? `Its ${plural(tasks, 'task')} and their logged time are kept and move to ${dest}.` : '',
       direct,
     ]
       .filter(Boolean)

@@ -265,6 +265,14 @@ const MIGRATIONS: string[] = [
   `
   SELECT 1;
   `,
+  // v11: closing tasks and epochs that won't be done but should be kept. A closed one keeps its status (its
+  // column), so reopening puts it back where it was; closed_reason is an optional note ("Duplicate of APP-12").
+  `
+  ALTER TABLE tasks ADD COLUMN closed_at TEXT;
+  ALTER TABLE tasks ADD COLUMN closed_reason TEXT NOT NULL DEFAULT '';
+  ALTER TABLE epochs ADD COLUMN closed_at TEXT;
+  ALTER TABLE epochs ADD COLUMN closed_reason TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 /** Gives the data from before projects existed to the first user, as a project with the key "T". */

@@ -368,12 +368,24 @@ async function taskRef(raw, what = 'task key') {
   fail(`"${raw}" is not a task key. Keys look like ${CURRENT?.key ?? 'APP'}-12 (a bare 12 means task 12 of the current project).`);
 }
 
+/** --closed (or --closed include): closed ones too; --closed only: just them. Left out: only open ones. */
+function closedFlag(v) {
+  if (v === undefined || v === false) return undefined;
+  if (v === true) return 'include';
+  const s = String(v).toLowerCase();
+  if (!['include', 'only', 'exclude'].includes(s)) fail('--closed takes include (the default) or only');
+  return s;
+}
+
 async function resolveEpoch(ref) {
   if (ref === undefined) return undefined;
   if (ref === '' || ref === 'none' || ref === 'null') return null;
   if (/^\d+$/.test(ref)) return Number(ref);
-  const { epochs } = await get('/api/v1/epochs');
-  return pickByName(epochs, ref, 'epoch', (e) => e.name);
+  // Open epochs first; a closed one is found by name only when no open one has it.
+  const { epochs } = await get('/api/v1/epochs?closed=include');
+  const named = (e) => e.name.toLowerCase() === String(ref).toLowerCase();
+  const open = epochs.filter((e) => !e.closed);
+  return pickByName(open.some(named) ? open : epochs, ref, 'epoch', (e) => e.name);
 }
 
 async function resolveFolder(ref) {
@@ -418,7 +430,8 @@ function subtaskProgress(s) {
 function printTask(t, detail = false) {
   const cats = t.categories?.map((c) => c.name).join(', ');
   // Blocked: it has caught up with a task that blocks it (same column or further on) and waits for it to move on.
-  console.log(`${t.key}  [${t.statusLabel}]  ${t.title}${t.openBlockers ? `  BLOCKED by ${plural(t.openBlockers, 'task', 'tasks')}` : ''}`);
+  const closed = t.closed ? `  CLOSED${t.closed.reason ? ` (${t.closed.reason})` : ''}` : '';
+  console.log(`${t.key}  [${t.statusLabel}]  ${t.title}${t.openBlockers ? `  BLOCKED by ${plural(t.openBlockers, 'task', 'tasks')}` : ''}${closed}`);
   console.log(`  type=${t.type} priority=${t.priority}${t.epochName ? ` epoch="${t.epochName}"` : ''}${cats ? ` categories=${cats}` : ''}` +
     ` time=${fmtMin(t.loggedMinutes)}${t.estimateMinutes ? `/${fmtMin(t.estimateMinutes)}` : ''}` +
     `${t.parent ? ` parent=${t.parent.key}` : ''}${t.subtasks?.total ? ` subtasks=${subtaskProgress(t.subtasks)}` : ''}` +
@@ -443,7 +456,7 @@ function printTask(t, detail = false) {
     for (const l of t.links) {
       // A "blocks" link holding a task up right now: this one ("blocked by") or the other one ("blocks").
       const now = l.blocking ? (l.outgoing ? '  (waiting for this task)' : '  (holding this task up)') : '';
-      console.log(`  ${l.label} ${l.task.key} [${l.task.statusLabel}] ${l.task.title}${now}`);
+      console.log(`  ${l.label} ${l.task.key} [${l.task.statusLabel}] ${l.task.title}${l.task.closed ? '  (closed)' : ''}${now}`);
     }
   }
   if (t.activity?.length) {
@@ -455,7 +468,7 @@ function printTask(t, detail = false) {
 /** One line per sub-task: key, status, title, where it lives when that is an epoch, and its own sub-tasks. */
 function printSubtask(c) {
   const own = c.subtasks?.total ? `  + ${plural(c.subtasks.total, 'sub-task', 'sub-tasks')} of its own` : '';
-  console.log(`  ${c.key} [${c.statusLabel}] ${c.title}${c.epochName ? `  (epoch "${c.epochName}")` : ''}${own}`);
+  console.log(`  ${c.key} [${c.statusLabel}] ${c.title}${c.epochName ? `  (epoch "${c.epochName}")` : ''}${own}${c.closed ? '  (closed)' : ''}`);
 }
 
 /** Something a user would type as a task: APP-12, app-12, 12 or #12, or NEW_3 for one created offline. */
@@ -990,7 +1003,7 @@ const commands = {
         const r = await get('/api/v1/tasks' + qs({
           q: flags.q ?? rest.join(' '), status: flags.status, type: flags.type, category: flags.category,
           priority: flags.priority, epoch: epoch === null ? 'none' : epoch, folder, createdBy: flags['created-by'],
-          parent: parent === null ? 'none' : parent,
+          parent: parent === null ? 'none' : parent, closed: closedFlag(flags.closed),
         }));
         return out(flags, await boardOrder(r.tasks), (ts) => (ts.length ? ts.forEach((t) => printTask(t)) : console.log('No tasks found.')));
       }
@@ -1161,8 +1174,26 @@ const commands = {
         }
         return console.log(`Deleted ${key}`);
       }
+      case 'close': {
+        // Won't be done, but kept: hidden from the board and lists (pm task list --closed shows it).
+        const key = await taskRef(rest[0]);
+        const reason = flags.reason ?? rest.slice(1).join(' ');
+        const t = await post(`/api/v1/tasks/${key}/close`, { reason: reason === true ? '' : reason, withSubtasks: !!flags['with-subtasks'] });
+        return out(flags, t, () => {
+          if (!t.closedCount) return console.log(`${t.key} was already closed`);
+          const subs = t.closedCount - 1;
+          console.log(`Closed ${t.key}${subs > 0 ? ` and ${plural(subs, 'sub-task', 'sub-tasks')}` : ''}${t.closed.reason ? `: ${t.closed.reason}` : ''}` +
+            (subs <= 0 && t.subtasks.total ? ` (its ${plural(t.subtasks.total, 'sub-task stays', 'sub-tasks stay')} open; --with-subtasks closes them too)` : ''));
+        });
+      }
+      case 'reopen': {
+        const key = await taskRef(rest[0]);
+        const t = await post(`/api/v1/tasks/${key}/reopen`, { withSubtasks: !!flags['with-subtasks'] });
+        return out(flags, t, () =>
+          console.log(t.reopenedCount ? `Reopened ${t.key}${t.reopenedCount > 1 ? ` and ${plural(t.reopenedCount - 1, 'sub-task', 'sub-tasks')}` : ''} [${t.statusLabel}]` : `${t.key} wasn't closed`));
+      }
       default:
-        fail(`Unknown task command "${sub ?? ''}". Try: list, get, subtasks, create, update, advance, status, reorder, note, check, link, unlink, delete`);
+        fail(`Unknown task command "${sub ?? ''}". Try: list, get, subtasks, create, update, advance, status, reorder, note, check, link, unlink, close, reopen, delete`);
     }
   },
 
@@ -1288,11 +1319,13 @@ const commands = {
       if ((b.beforeId || b.afterId) && b.folderId !== undefined) fail('--before/--after already choose the folder; leave out --folder');
     };
     const show = (e) =>
-      console.log(`${e.id}  ${e.name}  ${e.shipped}/${e.total} shipped  time=${fmtMin(e.loggedMinutes)}${e.estimateMinutes ? `/${fmtMin(e.estimateMinutes)}` : ''}`);
+      console.log(`${e.id}  ${e.name}  ${e.shipped}/${e.total} shipped  time=${fmtMin(e.loggedMinutes)}${e.estimateMinutes ? `/${fmtMin(e.estimateMinutes)}` : ''}` +
+        `${e.closed ? `  CLOSED${e.closed.reason ? ` (${e.closed.reason})` : ''}` : ''}${e.closedTasks ? `  +${e.closedTasks} closed` : ''}`);
     switch (sub) {
       case 'list':
       case 'ls':
-        return out(flags, (await get('/api/v1/epochs')).epochs, (es) => (es.length ? es.forEach(show) : console.log('No epochs.')));
+        return out(flags, (await get('/api/v1/epochs' + qs({ closed: closedFlag(flags.closed) }))).epochs, (es) =>
+          es.length ? es.forEach(show) : console.log('No epochs.'));
       case 'get':
       case 'show': {
         const e = await get(`/api/v1/epochs/${await resolveEpoch(need(rest.join(' '), 'epoch'))}`);
@@ -1329,8 +1362,23 @@ const commands = {
         // Time logged directly on the epoch is deleted with it; the server refuses unless asked.
         await del(`/api/v1/epochs/${await resolveEpoch(need(rest[0], 'epoch id'))}${flags['delete-time'] ? '?deleteTime=true' : ''}`);
         return console.log('Deleted epoch (its tasks were kept)');
+      case 'close': {
+        // Kept but hidden; --with-tasks closes its open tasks too, with the same reason.
+        const id = await resolveEpoch(need(rest[0], 'epoch'));
+        const reason = flags.reason ?? rest.slice(1).join(' ');
+        const e = await post(`/api/v1/epochs/${id}/close`, { reason: reason === true ? '' : reason, withTasks: !!flags['with-tasks'] });
+        return out(flags, e, () =>
+          console.log(`Closed epoch ${e.id}: ${e.name}${e.closedTaskCount ? ` and ${plural(e.closedTaskCount, 'task', 'tasks')}` : ''}` +
+            (!e.closedTaskCount && e.total ? ` (its ${plural(e.total, 'open task stays', 'open tasks stay')} open; --with-tasks closes them too)` : '')));
+      }
+      case 'reopen': {
+        const id = await resolveEpoch(need(rest[0], 'epoch'));
+        const e = await post(`/api/v1/epochs/${id}/reopen`, { withTasks: !!flags['with-tasks'] });
+        return out(flags, e, () =>
+          console.log(`Reopened epoch ${e.id}: ${e.name}${e.reopenedTaskCount ? ` and ${plural(e.reopenedTaskCount, 'task', 'tasks')}` : ''}`));
+      }
       default:
-        fail(`Unknown epoch command "${sub ?? ''}". Try: list, get, create, update, delete`);
+        fail(`Unknown epoch command "${sub ?? ''}". Try: list, get, create, update, close, reopen, delete`);
     }
   },
 
@@ -1992,6 +2040,7 @@ Projects: pm project list | current | create --key APP --name "My app" [--color 
 Tasks (keys look like APP-12; a bare 12 means task 12 of the current project):
   pm task list [--status S] [--category C] [--type T] [--priority P] [--epoch E|none] [--folder F|inbox] [--created-by NAME] [--q text]
                [--parent APP-3|none|any]           a task's own sub-tasks | top-level tasks only | sub-tasks only
+               [--closed [only]]                  closed tasks too (or only them); left out otherwise
                                                   (in board order: column by column, each from the top down)
   pm task get APP-12
   pm task subtasks APP-3                          its own sub-tasks and how many are done (sub-tasks can have
@@ -2013,8 +2062,12 @@ Tasks (keys look like APP-12; a bare 12 means task 12 of the current project):
   pm item 34 [--undo] [--text ".."] [--remove]    tick / untick / reword / remove a checklist item (ids shown by task get)
   pm task link APP-12 [blocks | blocked by | duplicates | duplicated by | relates to] APP-9   (default: relates to)
   pm task unlink APP-12 APP-9                     one link per pair of tasks; links show in task get
+  pm task close APP-12 [--reason "Duplicate of APP-9"] [--with-subtasks]   won't be done, but kept: hidden from
+                                                  the board and lists, out of sub-task counts, blocks nothing
+  pm task reopen APP-12 [--with-subtasks]         back in the column it was in
   pm task delete APP-12 [--with-subtasks]         without the flag its sub-tasks stay, moving up a level;
-                                                  with it they go too, at every level
+                                                  with it they go too, at every level (prefer close: delete
+                                                  can't be undone)
   pm task create --template Card --title "Fireball"   a task, and its sub-tasks, from a template; other flags
                                                   replace the template's values ({title} becomes the title)
 
@@ -2029,6 +2082,9 @@ Templates (per project; types, categories and epochs are kept by name):
 Epochs:   pm epoch list | get <id|name> | create --name X [--desc] [--color #hex] [--folder F] [--estimate 20h] [--target YYYY-MM-DD]
                         [--before E | --after E]   (places it right before/after epoch E, in E's folder; default: last)
           pm epoch update <id|name> [same flags; --folder F|root moves it; --before/--after E reorders it]
+          pm epoch close <id|name> [--reason ".."] [--with-tasks]   kept but hidden; --with-tasks closes its open tasks
+          pm epoch reopen <id|name> [--with-tasks]  (--with-tasks reopens its closed tasks)
+          pm epoch list --closed [only]            closed epochs too (or only them)
           pm epoch delete <id|name> [--delete-time]
           (pm epoch list shows epochs in their order; it is also each epoch's "sortOrder" within its folder)
           (deleting keeps the tasks; time logged on the epoch itself is deleted too, so it needs --delete-time)

@@ -6,6 +6,7 @@ import { requireAuth } from '../auth.ts';
 import { badRequest, conflict, notFound } from '../lib/errors.ts';
 import { assertColor, has, nonEmpty, parseDuration, parseId } from '../lib/util.ts';
 import { STATUSES } from '../lib/constants.ts';
+import { CLOSE_REASON_MAX, closeTasks, reopenTasks } from './tasks.ts';
 
 const LOGGED_EXPR = `COALESCE(te.minutes, MAX(0, CAST(ROUND((julianday('now') - julianday(te.started_at)) * 1440) AS INTEGER)))`;
 
@@ -18,13 +19,15 @@ interface EpochRow {
   target_date: string | null;
   estimate_minutes: number | null;
   sort_order: number;
+  closed_at: string | null;
+  closed_reason: string;
   created_at: string;
   updated_at: string;
 }
 
 function epochDto(db: DB, row: EpochRow) {
   const counts = Object.fromEntries(STATUSES.map((s) => [s.id, 0])) as Record<string, number>;
-  for (const r of db.prepare('SELECT status, COUNT(*) AS n FROM tasks WHERE epoch_id = ? GROUP BY status').all(row.id)) {
+  for (const r of db.prepare('SELECT status, COUNT(*) AS n FROM tasks WHERE epoch_id = ? AND closed_at IS NULL GROUP BY status').all(row.id)) {
     counts[r.status as string] = r.n as number;
   }
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
@@ -33,9 +36,10 @@ function epochDto(db: DB, row: EpochRow) {
       `SELECT
         (SELECT COALESCE(SUM(${LOGGED_EXPR}), 0) FROM time_entries te WHERE te.epoch_id = ?) AS direct,
         (SELECT COALESCE(SUM(${LOGGED_EXPR}), 0) FROM time_entries te JOIN tasks t ON t.id = te.task_id WHERE t.epoch_id = ?) AS tasks,
-        (SELECT SUM(estimate_minutes) FROM tasks WHERE epoch_id = ?) AS task_estimates`,
+        (SELECT SUM(estimate_minutes) FROM tasks WHERE epoch_id = ? AND closed_at IS NULL) AS task_estimates,
+        (SELECT COUNT(*) FROM tasks WHERE epoch_id = ? AND closed_at IS NOT NULL) AS closed_tasks`,
     )
-    .get(row.id, row.id, row.id) as { direct: number; tasks: number; task_estimates: number | null };
+    .get(row.id, row.id, row.id, row.id) as { direct: number; tasks: number; task_estimates: number | null; closed_tasks: number };
   return {
     id: row.id,
     folderId: row.folder_id,
@@ -48,9 +52,13 @@ function epochDto(db: DB, row: EpochRow) {
     /** Time logged directly on the epoch plus time logged on its tasks. */
     loggedMinutes: time.direct + time.tasks,
     loggedDirectMinutes: time.direct,
+    /** Tasks by status, and their total, not counting closed tasks (closedTasks). */
     counts,
     total,
     shipped: counts.ready_to_ship,
+    closedTasks: time.closed_tasks,
+    /** Set when the epoch was closed: it won't be done, but is kept. Lists leave it out unless asked for. */
+    closed: row.closed_at ? { at: row.closed_at, reason: row.closed_reason } : null,
     sortOrder: row.sort_order,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -220,9 +228,13 @@ export function registerStructureRoutes(app: FastifyInstance, ctx: AppContext): 
 
   // ---- Epochs ---------------------------------------------------------------
 
-  app.get('/api/v1/epochs', async (req) => {
+  // Closed epochs are left out unless ?closed=include (with the others) or ?closed=only.
+  app.get<{ Querystring: { closed?: string } }>('/api/v1/epochs', async (req) => {
     const pid = access.current(req).id;
-    const rows = db.prepare('SELECT * FROM epochs WHERE project_id = ? ORDER BY sort_order, id').all(pid) as unknown as EpochRow[];
+    const closed = (req.query.closed ?? '').trim().toLowerCase();
+    if (closed && !['include', 'only', 'exclude'].includes(closed)) throw badRequest('closed must be include, only or exclude');
+    const filter = closed === 'include' ? '' : closed === 'only' ? ' AND closed_at IS NOT NULL' : ' AND closed_at IS NULL';
+    const rows = db.prepare(`SELECT * FROM epochs WHERE project_id = ?${filter} ORDER BY sort_order, id`).all(pid) as unknown as EpochRow[];
     return { epochs: rows.map((r) => epochDto(db, r)) };
   });
 
@@ -299,6 +311,52 @@ export function registerStructureRoutes(app: FastifyInstance, ctx: AppContext): 
         bus.emit({ kind: 'epochs', id, actor });
       }
       return getEpoch(db, id);
+    },
+  );
+
+  // Close: the epoch won't be done but is kept. withTasks closes its tasks that aren't closed yet, with the same
+  // reason; without it they stay open and visible. Reopen opens the epoch, and with withTasks its closed tasks.
+  app.post<{ Params: { id: string }; Body: { reason?: string; withTasks?: boolean } | null }>(
+    '/api/v1/epochs/:id/close',
+    {
+      schema: {
+        body: {
+          type: ['object', 'null'],
+          properties: { reason: { type: 'string', maxLength: CLOSE_REASON_MAX }, withTasks: { type: 'boolean' } },
+        },
+      },
+    },
+    async (req) => {
+      const { actor } = requireAuth(req);
+      const { id } = epochIn(req, req.params.id);
+      const reason = (req.body?.reason ?? '').trim();
+      const closed = tx(db, () => {
+        const now = nowIso();
+        db.prepare('UPDATE epochs SET closed_at = ?, closed_reason = ?, updated_at = ? WHERE id = ? AND closed_at IS NULL').run(now, reason, now, id);
+        if (!req.body?.withTasks) return [];
+        const ids = (db.prepare('SELECT id FROM tasks WHERE epoch_id = ? AND closed_at IS NULL').all(id) as Array<{ id: number }>).map((r) => r.id);
+        return closeTasks(db, ids, actor, { reason });
+      });
+      bus.emit({ kind: 'epochs', id, actor });
+      if (closed.length) bus.emit({ kind: 'tasks', actor });
+      return { ...getEpoch(db, id), closedTaskCount: closed.length };
+    },
+  );
+  app.post<{ Params: { id: string }; Body: { withTasks?: boolean } | null }>(
+    '/api/v1/epochs/:id/reopen',
+    { schema: { body: { type: ['object', 'null'], properties: { withTasks: { type: 'boolean' } } } } },
+    async (req) => {
+      const { actor } = requireAuth(req);
+      const { id } = epochIn(req, req.params.id);
+      const reopened = tx(db, () => {
+        db.prepare("UPDATE epochs SET closed_at = NULL, closed_reason = '', updated_at = ? WHERE id = ?").run(nowIso(), id);
+        if (!req.body?.withTasks) return [];
+        const ids = (db.prepare('SELECT id FROM tasks WHERE epoch_id = ? AND closed_at IS NOT NULL').all(id) as Array<{ id: number }>).map((r) => r.id);
+        return reopenTasks(db, ids, actor);
+      });
+      bus.emit({ kind: 'epochs', id, actor });
+      if (reopened.length) bus.emit({ kind: 'tasks', actor });
+      return { ...getEpoch(db, id), reopenedTaskCount: reopened.length };
     },
   );
 
@@ -406,18 +464,21 @@ export function registerStructureRoutes(app: FastifyInstance, ctx: AppContext): 
       folders: db.prepare('SELECT * FROM folders WHERE project_id = ? ORDER BY sort_order, name').all(pid).map(folderDto),
       epochs: db
         .prepare(
-          `SELECT e.id, e.name, e.color, e.folder_id AS folderId,
-             (SELECT COUNT(*) FROM tasks t WHERE t.epoch_id = e.id) AS total,
-             (SELECT COUNT(*) FROM tasks t WHERE t.epoch_id = e.id AND t.status = 'ready_to_ship') AS shipped
+          `SELECT e.id, e.name, e.color, e.folder_id AS folderId, e.closed_at IS NOT NULL AS closed,
+             (SELECT COUNT(*) FROM tasks t WHERE t.epoch_id = e.id AND t.closed_at IS NULL) AS total,
+             (SELECT COUNT(*) FROM tasks t WHERE t.epoch_id = e.id AND t.closed_at IS NULL AND t.status = 'ready_to_ship') AS shipped
            FROM epochs e WHERE e.project_id = ? ORDER BY e.sort_order, e.id`,
         )
-        .all(pid),
+        .all(pid)
+        .map((r) => ({ ...r, closed: !!r.closed })),
       tasks: db
         .prepare(
-          `SELECT t.id, p.key || '-' || t.number AS key, t.title, t.status, t.type, t.folder_id AS folderId, t.epoch_id AS epochId, t.parent_id AS parentId
+          `SELECT t.id, p.key || '-' || t.number AS key, t.title, t.status, t.type, t.folder_id AS folderId, t.epoch_id AS epochId, t.parent_id AS parentId,
+             t.closed_at IS NOT NULL AS closed
            FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.project_id = ? ORDER BY t.sort_order, t.id`,
         )
-        .all(pid),
+        .all(pid)
+        .map((r) => ({ ...r, closed: !!r.closed })),
       files: db
         .prepare('SELECT id, name, mime, size, folder_id AS folderId, created_at AS createdAt FROM files WHERE project_id = ? ORDER BY name')
         .all(pid),

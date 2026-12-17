@@ -25,7 +25,7 @@ function rangeStart(r: Range): string | undefined {
 export function TimePage() {
   const [range, setRange] = useState<Range>('week');
   const [epoch, setEpoch] = useState('');
-  const epochs = useEpochs().data ?? [];
+  const epochs = useEpochs(true).data ?? [];
   const from = useMemo(() => rangeStart(range), [range]);
   const { data, isLoading } = useTime({ from, epochId: epoch ? Number(epoch) : undefined });
   const openTask = useOpenTask();

@@ -71,11 +71,22 @@ export interface Task {
    * counts its sub-tasks at every level.
    */
   subtasks: { complete: number; done: number; total: number; all: number };
+  /** Set when the task was closed (won't be done, but kept). It keeps its status: reopening puts it back there. */
+  closed: Closed | null;
+  /** True when its epoch is closed. */
+  epochClosed: boolean;
   categories: Category[];
   sortOrder: number;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** When and why a task or epoch was closed. */
+export interface Closed {
+  at: string;
+  /** '' when none was given. */
+  reason: string;
 }
 
 export interface ChecklistItem {
@@ -103,7 +114,7 @@ export interface TaskLink {
    * this task waits for the other one; on "blocks", the other task waits for this one.
    */
   blocking: boolean;
-  task: { id: number; key: string; title: string; status: string; statusLabel: string; type: string };
+  task: { id: number; key: string; title: string; status: string; statusLabel: string; type: string; closed: boolean };
 }
 
 export interface TaskDetail extends Task {
@@ -150,9 +161,12 @@ export interface Epoch {
   taskEstimateMinutes: number;
   loggedMinutes: number;
   loggedDirectMinutes: number;
+  /** Tasks by status and their total, not counting closed tasks. */
   counts: Record<string, number>;
   total: number;
   shipped: number;
+  closedTasks: number;
+  closed: Closed | null;
 }
 
 export interface Folder {
@@ -175,8 +189,18 @@ export interface FileItem {
 
 export interface Tree {
   folders: Folder[];
-  epochs: Array<{ id: number; name: string; color: string; folderId: number | null; total: number; shipped: number }>;
-  tasks: Array<{ id: number; key: string; title: string; status: string; type: string; folderId: number | null; epochId: number | null; parentId: number | null }>;
+  epochs: Array<{ id: number; name: string; color: string; folderId: number | null; total: number; shipped: number; closed: boolean }>;
+  tasks: Array<{
+    id: number;
+    key: string;
+    title: string;
+    status: string;
+    type: string;
+    folderId: number | null;
+    epochId: number | null;
+    parentId: number | null;
+    closed: boolean;
+  }>;
   files: FileItem[];
 }
 

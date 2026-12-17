@@ -37,7 +37,7 @@ export function TaskCard({ task, onOpen, onStep, onMove, className = '', hideEpo
   };
   return (
     <div
-      className={cx('card task-card', select?.selected && 'selected', className)}
+      className={cx('card task-card', select?.selected && 'selected', task.closed && 'closed', className)}
       style={{ borderLeftColor: task.epochColor ?? 'var(--border)' }}
       title={task.epochName ? `Epoch: ${task.epochName}` : undefined}
       onClick={click}
@@ -78,6 +78,7 @@ export function TaskCard({ task, onOpen, onStep, onMove, className = '', hideEpo
           />
         )}
         <span className="key grow">{task.key}</span>
+        {task.closed && <span className="closed-chip" title={task.closed.reason || undefined}>Closed</span>}
         <TypeBadge type={task.type} />
       </div>
       {task.parent && (

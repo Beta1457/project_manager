@@ -352,6 +352,10 @@ html.dock-dragging, html.dock-dragging * { cursor: grabbing !important; user-sel
 .task-card { padding: 10px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); cursor: pointer; touch-action: manipulation; border-left: 4px solid transparent; -webkit-touch-callout: none; user-select: none; } /* no iOS long-press menu fighting the touch drag */
 .task-card:hover { background: var(--surface-2); }
 .task-card.dragging { opacity: 0.35; }
+.task-card.closed, .list-row.closed, .epoch-card.closed, .tree-row.closed, .subtask-row.closed { opacity: 0.6; }
+.task-card.closed .title { text-decoration: line-through; }
+.closed-chip { font-size: 0.7rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+.closed-banner { padding: 8px 10px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); font-size: 0.85rem; gap: 8px; }
 .task-card.drop-before { box-shadow: 0 -3px 0 var(--primary); }
 .task-card .title { font-weight: 600; line-height: 1.3; word-break: break-word; }
 /* The epoch's name in its colour, top left; long names are cut short (the card's tooltip has it in full). */

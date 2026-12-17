@@ -4,7 +4,7 @@ import type { TaskFilters } from '../hooks';
 import { useEpochs, useFolders, useMeta } from '../hooks';
 import { Sheet } from './Sheet';
 
-const KEYS: Array<keyof TaskFilters> = ['q', 'status', 'type', 'category', 'priority', 'epoch', 'folder', 'createdBy', 'parent'];
+const KEYS: Array<keyof TaskFilters> = ['q', 'status', 'type', 'category', 'priority', 'epoch', 'folder', 'createdBy', 'parent', 'closed'];
 
 /** Filters live in the URL so filtered views can be bookmarked and shared. */
 export function useFilters(): [TaskFilters, (patch: Partial<TaskFilters>) => void, () => void] {
@@ -78,7 +78,8 @@ export function FilterBar({ hide = [] }: { hide?: Array<keyof TaskFilters> }) {
   const [q, setQ] = useDebouncedParam(filters.q ?? '', (v) => update({ q: v }));
   const [createdBy, setCreatedBy] = useDebouncedParam(filters.createdBy ?? '', (v) => update({ createdBy: v.trim() }));
   const meta = useMeta().data;
-  const epochs = useEpochs().data ?? [];
+  // Closed epochs too, marked: their tasks can still be looked at with "Show closed".
+  const epochs = useEpochs(true).data ?? [];
   const folders = useFolders().data ?? [];
 
   const active: Array<{ key: keyof TaskFilters; label: string }> = [];
@@ -92,6 +93,7 @@ export function FilterBar({ hide = [] }: { hide?: Array<keyof TaskFilters> }) {
     active.push({ key: 'folder', label: filters.folder === 'inbox' ? 'Inbox' : `Folder: ${folders.find((f) => String(f.id) === filters.folder)?.name ?? filters.folder}` });
   if (filters.createdBy) active.push({ key: 'createdBy', label: `By ${filters.createdBy}` });
   if (filters.parent === 'none') active.push({ key: 'parent', label: 'Sub-tasks hidden' });
+  if (filters.closed) active.push({ key: 'closed', label: filters.closed === 'only' ? 'Closed only' : 'Closed shown' });
 
   const remove = (key: keyof TaskFilters, label: string) => {
     if (key === 'status' || key === 'type' || key === 'category' || key === 'priority') {
@@ -177,7 +179,7 @@ export function FilterBar({ hide = [] }: { hide?: Array<keyof TaskFilters> }) {
                     <option value="">Any</option>
                     <option value="none">No epoch</option>
                     {epochs.map((e) => (
-                      <option key={e.id} value={e.id}>{e.name}</option>
+                      <option key={e.id} value={e.id}>{e.name}{e.closed ? ' (closed)' : ''}</option>
                     ))}
                   </select>
                 </label>
@@ -200,6 +202,10 @@ export function FilterBar({ hide = [] }: { hide?: Array<keyof TaskFilters> }) {
             <label className="row nowrap small">
               <input type="checkbox" checked={filters.parent === 'none'} onChange={(e) => update({ parent: e.target.checked ? 'none' : '' })} />
               Hide sub-tasks (show top-level tasks only)
+            </label>
+            <label className="row nowrap small">
+              <input type="checkbox" checked={!!filters.closed} onChange={(e) => update({ closed: e.target.checked ? 'include' : '' })} />
+              Show closed tasks
             </label>
             <button className="btn btn-primary" onClick={() => setOpen(false)}>Done</button>
           </div>
